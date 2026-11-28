@@ -357,9 +357,22 @@ splash background) and in `public/tv.css` (TV screen).
   * **TV compatibility check:** what the TV itself reports (installed app, Tizen version, model,
     promo looping from memory, next song preloaded, video + music together).
 
-**On the TV remote** (inside the app): **OK** starts music if the TV ever asks, **Up** toggles
-diagnostics, **Return** is ignored so a stray press can't stop the music, and **Home** leaves
-the app as usual.
+**On the TV's own remote** (inside the app). These work **with or without internet**:
+
+| Button | What it does |
+|---|---|
+| **Right**, **Channel ▲**, **⏩** | next song |
+| **Left**, **Channel ▼**, **⏪** | previous song |
+| **Down** | song list: **▲▼** to choose (**Channel ▲▼** jumps a page), **OK** to play, **Left** or **Return** to close (it also closes by itself after 20 s) |
+| **⏯ Play/Pause** | pause / resume the music |
+| **OK** | starts the music if the TV ever asks; otherwise shows the song name for a few seconds |
+| **Up** | diagnostics (press again to hide) |
+| **Return** | ignored, so a stray press never closes the app; **Home** leaves as usual |
+
+With internet, these buttons go through the server exactly like the phone, so the phone always
+shows what the TV is really playing. Without internet they work on the songs in the **offline
+pack** (the list then says "Offline pack · no internet"); when the internet returns, the TV
+rejoins the phone at the next song change. The TV's own volume buttons always work.
 
 The TV app downloads its newest player code from your Cloudflare site each time it starts, so
 bug fixes and improvements reach the TV **without reinstalling**. If the internet is down when the
@@ -503,6 +516,7 @@ own storage, deleted afterwards), with a simulated TV (Chromium) and a simulated
 | A promo **over 100 MB** is streamed, never copied into TV memory | pass (166 MB) |
 | Deleting 2.9 GB of files frees the storage in batches | 2.9 GB freed in ~90 s; storage back to 6 MB |
 | Offline pack with a **simulated** Samsung TV (`scripts/e2e-offline.cjs`): fills the pack in app storage, plays stored copies, **app restarted with no internet** plays the promo and songs from the pack (3 song changes, no splash), rejoins the phone remote when the internet returns, "Off" deletes the files | 15 / 15, twice in a row (simulated: the real Samsung APIs can only be tested on the TV) |
+| TV remote buttons (simulated Samsung, `scripts/e2e-offline.cjs`): online Right/Left/Play-Pause and picking from the song list (server agrees); with no internet Right/Left/Play-Pause and the song list work on the offline pack | all pass |
 | TV code parses as ES5 (Tizen 3.0 / Chromium 47) | pass |
 
 Not verifiable without your TV: everything below.
@@ -524,6 +538,7 @@ Not verifiable without your TV: everything below.
 - [ ] Phone → TV & Uploads → **Offline pack** shows the promo and songs stored on the TV
 - [ ] Unplug the router, turn the TV off and on, open Mani Salon TV: promo and music play from the pack
 - [ ] Plug the router back in: within a song, the phone remote controls the TV again
+- [ ] TV remote: Right = next, Left = previous, Down = song list, ⏯ = pause (with and without internet)
 - [ ] Leave running for a full day: still playing at closing time, remote still shows "TV is on"
 
 ## 13. Using the TV as a wireless speaker for my iPhone?

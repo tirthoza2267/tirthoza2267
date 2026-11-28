@@ -95,3 +95,26 @@ html, body {
   background: rgba(0, 0, 0, 0.82); font-family: monospace; font-size: 1.6vh; line-height: 1.35;
   padding: 1vh 1vw; white-space: pre-wrap; word-wrap: break-word; color: #9f9; border-radius: 1vh;
 }
+
+/* ---- song list (TV remote: Down) */
+.songlist {
+  position: absolute; top: 6vh; right: 3vw; bottom: 6vh; width: 40vw;
+  background: rgba(12, 12, 12, 0.9); border-radius: 1.6vh; border-top: 0.5vh solid #ff2d93;
+  padding: 2.4vh 1.8vw; box-sizing: border-box;
+  display: -webkit-flex; display: flex; -webkit-flex-direction: column; flex-direction: column;
+}
+.sl-title { font-family: "Mani Serif", Georgia, serif; font-weight: 600; font-size: 4.4vh; }
+.sl-source { font-size: 1.9vh; color: rgba(255, 255, 255, 0.6); margin-top: 0.4vh; }
+.sl-rows { -webkit-flex: 1; flex: 1; margin-top: 2vh; overflow: hidden; }
+.sl-row { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
+  height: 7.2vh; padding: 0 1vw; border-radius: 1vh; }
+.sl-row.focus { background: #ff2d93; }
+.sl-mark { width: 2.4vh; font-size: 2.4vh; color: #ff2d93; }
+.sl-row.focus .sl-mark { color: #fff; }
+.sl-text { overflow: hidden; margin-left: 0.8vw; }
+.sl-t, .sl-a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-t { font-size: 2.5vh; font-weight: 600; }
+.sl-a { font-size: 1.9vh; color: rgba(255, 255, 255, 0.68); margin-top: 0.2vh; }
+.sl-row.focus .sl-a { color: rgba(255, 255, 255, 0.9); }
+.sl-empty { font-size: 2.4vh; color: rgba(255, 255, 255, 0.7); padding: 2vh 1vw; }
+.sl-help { font-size: 1.8vh; color: rgba(255, 255, 255, 0.6); text-align: center; margin-top: 1.4vh; }

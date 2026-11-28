@@ -177,13 +177,6 @@
     if (state && state.playing) safePlay(audio);
   }
 
-  document.addEventListener('keydown', function (e) {
-    var k = e.keyCode;
-    if (k === 13 || k === 32) { userStart(); e.preventDefault(); }       // OK / Enter
-    else if (k === 38) {                                                // Up: toggle diagnostics
-      if (debugBox.style.display === 'none') renderDebug(); else debugBox.style.display = 'none';
-    }
-  });
   document.addEventListener('click', userStart);
 
   // ------------------------------------------------------------------ promo layer
@@ -822,7 +815,11 @@
           loadedN = s.current.n;  // the server caught up to exactly what we are playing
           localAhead = null;
         } else {
-          loadTrack(s.current);   // the server chose differently (e.g. a request): follow it
+          // The server moved on differently (e.g. a song picked on the TV while offline): keep
+          // playing what is on now and rejoin the server at the next song change.
+          loadedN = s.current.n;
+          localAhead = null;
+          pendingEndN = 0;
         }
       } else if (s.current && s.current.n !== loadedN) {
         loadTrack(s.current);
@@ -981,22 +978,180 @@
     }
   });
 
-  if (IS_APP) {
-    // Samsung RETURN key (10009) would close the app; ignore it so a stray press never stops the
-    // music. The HOME button still leaves the app as normal.
-    document.addEventListener('keydown', function (e) {
-      if (e.keyCode === 10009) { e.preventDefault(); showMsgBriefly('Press HOME to leave Mani Salon TV'); }
-      else if (e.keyCode === 415) { userStart(); }                 // MediaPlay
-      else if (e.keyCode === 10252 || e.keyCode === 19) {          // MediaPlayPause / MediaPause
-        if (audio.paused) safePlay(audio); else audio.pause();
+  // ================================================================== TV remote buttons
+  //
+  // The Samsung remote works with or without internet:
+  //   Right / Channel up / >>     next song          Left / Channel down / <<   previous song
+  //   Down                        song list          Play-pause buttons         play / pause
+  //   OK                          start music if the TV asks; otherwise shows the song name
+  //   Up                          diagnostics        Return                     close list (never quits)
+  // Online, the buttons go through the server exactly like the phone (so the phone stays in
+  // sync). With no internet they work on the songs stored in the offline pack.
+  var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, SPACE: 32, RETURN: 10009, CH_UP: 427, CH_DOWN: 428,
+    PLAY: 415, PAUSE: 19, PLAYPAUSE: 10252, FF: 417, RW: 412, NEXT: 10233, PREV: 10232 };
+  var localHist = [];            // songs played from the pack (for "previous" with no internet)
+  var listBox = document.getElementById('songlist');
+  var listRows = document.getElementById('sl-rows');
+  var listSource = document.getElementById('sl-source');
+  var list = { open: false, items: [], pos: 0, timer: null, offline: false };
+
+  function offlineMode() { return OFF.standalone || (pollFailures >= 2 && offSongs().length > 0); }
+
+  // Play a stored song while there is no internet.
+  function offSwitch(entry) {
+    if (!entry) return;
+    var curUrl = audio.getAttribute('data-url') || '';
+    if (curUrl) { localHist.push(curUrl); if (localHist.length > 30) localHist.shift(); }
+    if (OFF.standalone) { offPlayLocal(entry); return; }
+    var fromN = localAhead ? localAhead.fromN : loadedN;
+    localAhead = { fromN: fromN, url: abs(entry.url) };
+    audio.setAttribute('data-url', abs(entry.url));
+    audio.src = entry.uri;
+    lastAudioTime = -1; audioStuck = 0;
+    safePlay(audio, showStart);
+    if (fromN) { pendingEndN = fromN; clearTimeout(pendingEndTimer); pendingEndTimer = setTimeout(retryPendingEnd, 10000); }
+    npTitle.textContent = entry.title || '';
+    npArtist.textContent = entry.artist || '';
+  }
+
+  function offEntryByUrl(u) {
+    for (var id in OFF.index) if (OFF.index.hasOwnProperty(id) && OFF.index[id].uri && abs(OFF.index[id].url) === u) return OFF.index[id];
+    return null;
+  }
+
+  function offlineCommand(action, id) {
+    if (action === 'next') { offSwitch(offRandomSong(audio.getAttribute('data-url') || '')); showMsgBriefly('Next song (offline pack)'); }
+    else if (action === 'prev') {
+      var back = null;
+      while (localHist.length && !back) back = offEntryByUrl(localHist.pop());
+      if (back) { offSwitch(back); localHist.pop(); showMsgBriefly('Previous song (offline pack)'); }
+      else { try { audio.currentTime = 0; } catch (e) {} showMsgBriefly('Restarting this song'); }
+    }
+    else if (action === 'toggle') {
+      if (audio.paused) { safePlay(audio, showStart); if (state) state.playing = true; showMsgBriefly('Playing'); }
+      else { audio.pause(); if (state) state.playing = false; showMsgBriefly('Paused'); }
+    }
+    else if (action === 'playNow') { offSwitch(OFF.index[id]); }
+  }
+
+  function tvCommand(action, id) {
+    if (offlineMode()) { offlineCommand(action, id); return; }
+    var labels = { next: 'Next song', prev: 'Previous song' };
+    if (labels[action]) showMsgBriefly(labels[action] + '…');
+    xhr('POST', '/api/tv/command', { action: action, id: id }, function (err, data) {
+      if (err) {
+        if (offSongs().length) { offlineCommand(action, id); return; }
+        showMsgBriefly('No internet right now: try again in a moment');
+        return;
       }
+      apply(data);
+      if (action === 'toggle') showMsgBriefly(data.playing ? 'Playing' : 'Paused');
     });
-    try {
-      var keys = ['MediaPlay', 'MediaPause', 'MediaPlayPause'];
-      for (var i = 0; i < keys.length; i++) {
-        try { window.tizen.tvinputdevice.registerKey(keys[i]); } catch (e) {}
+  }
+
+  // ---- on-screen song list
+  function closeList() {
+    list.open = false;
+    listBox.style.display = 'none';
+    clearTimeout(list.timer);
+  }
+  function touchList() {
+    clearTimeout(list.timer);
+    list.timer = setTimeout(closeList, 20000); // closes by itself so the promo is never covered for long
+  }
+  function renderList() {
+    var n = list.items.length, html = '', start, i;
+    if (!n) { listRows.innerHTML = '<div class="sl-empty">No songs yet</div>'; return; }
+    var curUrl = audio.getAttribute('data-url') || '';
+    start = Math.max(0, Math.min(list.pos - 4, n - 9));
+    for (i = start; i < Math.min(n, start + 9); i++) {
+      var it = list.items[i];
+      var playing = it.url ? abs(it.url) === curUrl : (state && state.current && state.current.id === it.id);
+      html += '<div class="sl-row' + (i === list.pos ? ' focus' : '') + '">' +
+        '<span class="sl-mark">' + (playing ? '&#9835;' : '') + '</span>' +
+        '<span class="sl-text"><span class="sl-t"></span><span class="sl-a"></span></span></div>';
+    }
+    listRows.innerHTML = html;
+    var rows = listRows.getElementsByTagName('div');
+    for (i = start; i < Math.min(n, start + 9); i++) {
+      var row = rows[i - start];
+      row.getElementsByTagName('span')[2].textContent = list.items[i].title || '';
+      row.getElementsByTagName('span')[3].textContent = list.items[i].artist || '';
+    }
+    listSource.textContent = (list.offline ? 'Offline pack · no internet' : list.source) + ' · ' + (list.pos + 1) + ' of ' + n;
+  }
+  function focusCurrent() {
+    var curUrl = audio.getAttribute('data-url') || '';
+    for (var i = 0; i < list.items.length; i++) {
+      var it = list.items[i];
+      if ((it.url && abs(it.url) === curUrl) || (!it.url && state && state.current && state.current.id === it.id)) { list.pos = i; return; }
+    }
+    list.pos = 0;
+  }
+  function openList() {
+    list.open = true;
+    listBox.style.display = '';
+    touchList();
+    var useOffline = function () {
+      var songs = offSongs().slice();
+      songs.sort(function (a, b) { return (a.title || '').localeCompare(b.title || ''); });
+      list.items = songs; list.offline = true; list.source = 'Offline pack';
+      focusCurrent(); renderList();
+    };
+    if (offlineMode()) { useOffline(); return; }
+    list.items = []; list.offline = false; list.source = 'Loading…';
+    listRows.innerHTML = '<div class="sl-empty">Loading songs…</div>';
+    xhr('GET', '/api/tv/songs?r=' + Date.now(), null, function (err, data) {
+      if (!list.open) return;
+      if (err || !data || !data.songs) { if (offSongs().length) useOffline(); else listRows.innerHTML = '<div class="sl-empty">No internet: song list unavailable</div>'; return; }
+      list.items = data.songs; list.source = data.source; list.offline = false;
+      focusCurrent(); renderList();
+    });
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (list.open) {
+      e.preventDefault();
+      touchList();
+      if (k === KEY.UP) { list.pos = Math.max(0, list.pos - 1); renderList(); }
+      else if (k === KEY.DOWN) { list.pos = Math.min(list.items.length - 1, list.pos + 1); renderList(); }
+      else if (k === KEY.CH_UP) { list.pos = Math.max(0, list.pos - 9); renderList(); }
+      else if (k === KEY.CH_DOWN) { list.pos = Math.min(list.items.length - 1, list.pos + 9); renderList(); }
+      else if (k === KEY.OK) {
+        var it = list.items[list.pos];
+        closeList();
+        if (it) { showMsgBriefly('Playing: ' + (it.title || '')); tvCommand('playNow', it.id); }
       }
-    } catch (e) {}
+      else if (k === KEY.RETURN || k === KEY.LEFT) closeList();
+      return;
+    }
+    if (k === KEY.OK || k === KEY.SPACE) {
+      e.preventDefault();
+      if (needsStart || !state) { userStart(); return; }
+      npShownFor = ''; // show the song tag again
+      var m = state.npMode; if (m === 'off') state.npMode = 'brief';
+      updateNowPlaying();
+      state.npMode = m;
+    }
+    else if (k === KEY.RIGHT || k === KEY.CH_UP || k === KEY.FF || k === KEY.NEXT) { e.preventDefault(); tvCommand('next'); }
+    else if (k === KEY.LEFT || k === KEY.CH_DOWN || k === KEY.RW || k === KEY.PREV) { e.preventDefault(); tvCommand('prev'); }
+    else if (k === KEY.DOWN) { e.preventDefault(); openList(); }
+    else if (k === KEY.UP) {                                             // diagnostics
+      e.preventDefault();
+      if (debugBox.style.display === 'none') renderDebug(); else debugBox.style.display = 'none';
+    }
+    else if (k === KEY.PLAYPAUSE || k === KEY.PAUSE) { e.preventDefault(); tvCommand('toggle'); }
+    else if (k === KEY.PLAY) { e.preventDefault(); if (needsStart) userStart(); else if (audio.paused) tvCommand('toggle'); }
+    else if (k === KEY.RETURN) { e.preventDefault(); showMsgBriefly('Press HOME to leave Mani Salon TV'); }
+  });
+
+  if (IS_APP) {
+    // Receive the media and channel buttons too (arrows, OK and Return arrive by default).
+    var keys = ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaFastForward', 'MediaRewind', 'MediaTrackNext', 'MediaTrackPrevious', 'ChannelUp', 'ChannelDown'];
+    for (var ki = 0; ki < keys.length; ki++) {
+      try { window.tizen.tvinputdevice.registerKey(keys[ki]); } catch (e) {}
+    }
   }
 
   function showMsgBriefly(text) {

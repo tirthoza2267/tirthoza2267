@@ -17,6 +17,12 @@ const { execFileSync } = require('child_process');
 const [BASE, PASSWORD] = process.argv.slice(2);
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 const APP_PORT = 8795, DISK_PORT = 8796;
+const dataUrl = (tv) => tv.evaluate(() => document.getElementById('music').getAttribute('data-url') || '');
+// Samsung-only keys (Play/Pause etc.) can't be typed, so dispatch them with the TV's key codes.
+const tvKey = (tv, code) => tv.evaluate((c) => { const e = new KeyboardEvent('keydown', { bubbles: true }); Object.defineProperty(e, 'keyCode', { get: () => c }); document.dispatchEvent(e); }, code);
+async function waitChange(tv, before, ms = 15000) {
+  return tv.waitForFunction((b) => { const a = document.getElementById('music'); return (a.getAttribute('data-url') || '') !== b && !a.paused; }, before, { timeout: ms }).then(() => true, () => false);
+}
 
 function serveDir(dir, port) {
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4' };
@@ -50,6 +56,15 @@ function serveDir(dir, port) {
     const r = await fetch(BASE + p, { method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + login.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return r.json();
   };
+  // three more songs so the song list and "next" have variety
+  {
+    const login = await (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: PASSWORD }) })).json();
+    const mp3 = fs.readFileSync(path.join(__dirname, '..', 'public', 'samples', 'track1.mp3'));
+    for (const name of ['Remote Artist - Alpha.mp3', 'Remote Artist - Bravo.mp3', 'Remote Artist - Charlie.mp3']) {
+      const b = Buffer.from(mp3); b[b.length - 1] = name.length;
+      await fetch(`${BASE}/api/upload?kind=music&name=${encodeURIComponent(name)}`, { method: 'PUT', headers: { authorization: 'Bearer ' + login.token }, body: b });
+    }
+  }
   await api('/api/control', { action: 'offlineHours', value: 1 });
   await api('/api/control', { action: 'play' });
 
@@ -113,6 +128,38 @@ function serveDir(dir, port) {
   await tv.waitForFunction((p) => document.getElementById('promo').currentSrc.indexOf(':' + p + '/') > 0, DISK_PORT, { timeout: 60000 });
   ok(true, 'promo switched to the stored copy at a loop point');
 
+  // ---- TV remote buttons, ONLINE (go through the server, like the phone)
+  await tv.bringToFront();
+  let before = await dataUrl(tv);
+  await tv.keyboard.press('ArrowRight');
+  ok(await waitChange(tv, before), 'ONLINE: Right button → next song');
+  let srv = (await (await fetch(BASE + '/api/tv/state')).json()).current;
+  ok((await dataUrl(tv)).endsWith(srv.url), 'ONLINE: the server (and so the phone) shows the same song: ' + srv.title);
+  before = await dataUrl(tv);
+  await tv.keyboard.press('ArrowLeft');
+  ok(await waitChange(tv, before), 'ONLINE: Left button → previous song');
+  await tvKey(tv, 10252);
+  await tv.waitForFunction(() => document.getElementById('music').paused, null, { timeout: 10000 });
+  ok(!(await (await fetch(BASE + '/api/tv/state')).json()).playing, 'ONLINE: Play/Pause button pauses (server says paused too)');
+  await tvKey(tv, 10252);
+  await tv.waitForFunction(() => !document.getElementById('music').paused, null, { timeout: 10000 });
+  ok(true, 'ONLINE: Play/Pause button resumes');
+  await tv.keyboard.press('ArrowDown');
+  await tv.waitForFunction(() => document.querySelectorAll('#sl-rows .sl-row').length >= 3, null, { timeout: 10000 });
+  ok(true, 'ONLINE: Down button opens the song list: ' + (await tv.textContent('#sl-source')));
+  await tv.screenshot({ path: path.join(os.tmpdir(), 'mani-songlist.png') });
+  await tv.keyboard.press('ArrowDown');
+  await tv.keyboard.press('ArrowDown');
+  const pickTitle = await tv.textContent('#sl-rows .sl-row.focus .sl-t');
+  before = await dataUrl(tv);
+  await tv.keyboard.press('Enter');
+  await waitChange(tv, before);
+  srv = (await (await fetch(BASE + '/api/tv/state')).json()).current;
+  ok(srv.title === pickTitle && (await dataUrl(tv)).endsWith(srv.url), `ONLINE: picked "${pickTitle}" from the list → playing, server agrees`);
+  ok(await tv.evaluate(() => document.getElementById('songlist').style.display === 'none'), 'ONLINE: list closes after picking');
+  // the pack updates for the newly picked/added songs before going offline
+  await tv.waitForFunction(() => { try { return Object.keys(JSON.parse(localStorage.getItem('maniOfflineIndex')).index).length >= 7; } catch (e) { return false; } }, null, { timeout: 90000 });
+
   // phone remote card
   await new Promise((r) => setTimeout(r, 1000));
   await tv.evaluate(() => { /* heartbeat now */ });
@@ -135,16 +182,44 @@ function serveDir(dir, port) {
   let changes = 0;
   for (let i = 0; i < 3; i++) {
     const before = await tv.evaluate(() => document.getElementById('music').getAttribute('data-url'));
+    await tv.waitForFunction(() => { const a = document.getElementById('music'); return isFinite(a.duration) && a.duration > 0 && a.currentTime > 0.2; }, null, { timeout: 20000 });
     await tv.evaluate(() => { const a = document.getElementById('music'); a.currentTime = Math.max(0, a.duration - 0.5); });
     await tv.waitForFunction((b) => document.getElementById('music').getAttribute('data-url') !== b && !document.getElementById('music').paused, before, { timeout: 20000 }).then(() => changes++).catch(() => {});
   }
   ok(changes === 3, `NO INTERNET: ${changes} song changes from the pack`);
+
+  // ---- TV remote buttons, NO INTERNET (work on the offline pack)
+  const offA = await dataUrl(tv);
+  await tv.keyboard.press('ArrowRight');
+  ok(await waitChange(tv, offA), 'NO INTERNET: Right button → next song from the pack');
+  const offB = await dataUrl(tv);
+  await tv.keyboard.press('ArrowLeft');
+  await waitChange(tv, offB);
+  ok((await dataUrl(tv)) === offA, 'NO INTERNET: Left button → back to the previous song');
+  await tvKey(tv, 10252);
+  await tv.waitForFunction(() => document.getElementById('music').paused, null, { timeout: 5000 });
+  await tvKey(tv, 10252);
+  await tv.waitForFunction(() => !document.getElementById('music').paused, null, { timeout: 5000 });
+  ok(true, 'NO INTERNET: Play/Pause button pauses and resumes');
+  await tv.keyboard.press('ArrowDown');
+  await tv.waitForFunction(() => document.querySelectorAll('#sl-rows .sl-row').length >= 3, null, { timeout: 5000 });
+  const src = await tv.textContent('#sl-source');
+  ok(/Offline pack/.test(src), 'NO INTERNET: song list shows the stored songs: ' + src);
+  await tv.keyboard.press('ArrowDown');
+  const offPick = await tv.textContent('#sl-rows .sl-row.focus .sl-t');
+  const offBefore = await dataUrl(tv);
+  await tv.keyboard.press('Enter');
+  await waitChange(tv, offBefore);
+  const nowTag = await tv.textContent('#np-title');
+  ok(nowTag === offPick, `NO INTERNET: picked "${offPick}" from the list → playing ("${nowTag}" on screen)`);
+  await tv.screenshot({ path: path.join(os.tmpdir(), 'mani-offline-tv.png') });
 
   // 4. internet back -> rejoins the phone remote
   await ctx.unroute(BASE + '/**');
   await tv.waitForFunction(() => /rejoining/.test(document.getElementById('debug').textContent), null, { timeout: 60000 })
     .catch(async (e) => { console.log('DEBUG TV log:\n' + (await tv.evaluate(() => document.getElementById('debug').textContent))); throw e; });
   ok(true, 'internet back: TV reconnected');
+  await tv.waitForFunction(() => { const a = document.getElementById('music'); return isFinite(a.duration) && a.duration > 0; }, null, { timeout: 20000 });
   await tv.evaluate(() => { const a = document.getElementById('music'); a.currentTime = Math.max(0, a.duration - 0.5); });
   await new Promise((r) => setTimeout(r, 4000));
   const server = (await (await fetch(BASE + '/api/tv/state')).json()).current;

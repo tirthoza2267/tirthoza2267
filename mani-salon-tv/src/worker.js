@@ -662,6 +662,28 @@ export class Salon extends DurableObject {
         return json(tvView(s));
       }
 
+      // Buttons on the TV's own remote (next / previous / play-pause / pick from the song list).
+      // Public like the other TV endpoints (the TV has no login), so it is limited to these
+      // harmless playback actions; settings, uploads and deletes still need the phone's password.
+      if (path === '/api/tv/command' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        if (!['next', 'prev', 'toggle', 'play', 'pause', 'playNow'].includes(body.action)) return errorJson('Not allowed from the TV');
+        const lib = this.library();
+        let changed;
+        try { changed = applyControl(s, { action: body.action, id: body.id }, lib, this.playMusic(lib)); } catch (e) { return errorJson(e.message); }
+        if (changed) { ensurePlayable(s, this.uploaded(), this.playMusic()); await this.save(); }
+        return json(tvView(s));
+      }
+
+      // Song list for the TV's on-screen picker: the songs the TV is currently choosing from.
+      if (path === '/api/tv/songs' && method === 'GET') {
+        const music = this.playMusic().slice().sort((a, b) => (a.artist + ' ' + a.title).localeCompare(b.artist + ' ' + b.title));
+        return json({
+          source: s.activePlaylist ? s.activePlaylist.name : 'All songs',
+          songs: music.slice(0, 3000).map((m) => ({ id: m.id, title: m.title, artist: m.artist || '' })),
+        });
+      }
+
       // The TV's offline pack: which files to keep in its own storage.
       if (path === '/api/tv/offline-plan' && method === 'GET') {
         return json(offlinePlan(s, this.playMusic()));
