@@ -1,0 +1,110 @@
+:root {
+  --bg: #f7f1f4;
+  --card: #ffffff;
+  --text: #24131f;
+  --muted: #7d6a76;
+  --line: #eadde4;
+  --accent: #8e3b6b;
+  --accent-text: #ffffff;
+  --soft: #f4e6ee;
+  --ok: #2f8f57;
+  --bad: #c2413b;
+  --warn-bg: #fff3d6;
+  --warn-text: #6b4a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #160c14;
+    --card: #231520;
+    --text: #f6eaf1;
+    --muted: #b49dab;
+    --line: #3a2635;
+    --accent: #e08ab8;
+    --accent-text: #1c0d17;
+    --soft: #33202e;
+    --warn-bg: #3d300f;
+    --warn-text: #ffe1a1;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+body { padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)); }
+main { max-width: 560px; margin: 0 auto; }
+h1 { margin: 0 0 4px; font-size: 26px; }
+h2 { margin: 0 0 12px; font-size: 17px; }
+.muted { color: var(--muted); }
+.small-text { font-size: 13px; }
+.center { text-align: center; }
+.error { color: var(--bad); }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 12px 0; }
+
+.btn { appearance: none; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 12px; padding: 10px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+.btn:active { transform: scale(0.97); }
+.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.btn.ghost { background: transparent; }
+.btn.small { padding: 6px 10px; font-size: 14px; }
+.btn.wide { width: 100%; margin-top: 12px; }
+.btn.round { width: 56px; height: 56px; border-radius: 50%; padding: 0; font-size: 22px; }
+.btn.round.big { width: 72px; height: 72px; font-size: 28px; }
+.btn:disabled { opacity: 0.5; }
+
+.login { min-height: 90vh; display: flex; align-items: center; justify-content: center; }
+.login-card { width: 100%; max-width: 360px; }
+.login-card label { display: block; margin: 16px 0 6px; font-weight: 600; }
+input[type=password], .search, select { width: 100%; font: inherit; padding: 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); }
+
+.top { display: flex; justify-content: space-between; align-items: center; padding: 12px 0 0; }
+.brand { font-weight: 800; font-size: 18px; }
+.tv-status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.tv-status.on .dot { background: var(--ok); }
+.tv-status.off .dot { background: var(--bad); }
+.warning { background: var(--warn-bg); color: var(--warn-text); border-radius: 12px; padding: 10px 12px; margin-top: 12px; font-size: 14px; }
+
+.now { text-align: center; }
+.label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.now-title { font-size: 21px; font-weight: 800; margin-top: 6px; overflow-wrap: anywhere; }
+.now-artist { color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }
+.progress { height: 4px; background: var(--soft); border-radius: 2px; margin: 14px 0 4px; overflow: hidden; }
+#progress-bar { height: 100%; width: 0; background: var(--accent); transition: width 1s linear; }
+.progress-times { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.transport { display: flex; justify-content: center; align-items: center; gap: 20px; margin: 12px 0; }
+.volume { display: flex; align-items: center; gap: 10px; }
+.volume input { flex: 1; accent-color: var(--accent); }
+#volume-val { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+
+.tabs { display: flex; gap: 4px; background: var(--soft); padding: 4px; border-radius: 12px; position: sticky; top: 0; z-index: 2; }
+.tab { flex: 1; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; font-size: 14px; padding: 9px 4px; border-radius: 9px; }
+.tab.active { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,0.12); }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-text); font-size: 12px; }
+.tabpane { padding-top: 12px; }
+
+.list { list-style: none; margin: 8px 0; padding: 0; }
+.list li { display: flex; align-items: center; gap: 8px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.list .info { flex: 1; min-width: 0; }
+.list .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .a { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .playing .t { color: var(--accent); }
+.list.compact li { padding: 6px 2px; }
+
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; }
+.row > span { flex: 0 0 auto; }
+.row select { width: auto; max-width: 60%; padding: 8px; }
+.row.buttons { justify-content: flex-start; flex-wrap: wrap; }
+.switch input { width: 22px; height: 22px; accent-color: var(--accent); }
+.seg { display: flex; background: var(--soft); border-radius: 10px; padding: 3px; }
+.seg-btn { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 8px; }
+.seg-btn.active { background: var(--card); font-weight: 700; }
+
+.upload-progress { height: 6px; background: var(--soft); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+#upload-bar { height: 100%; width: 0; background: var(--accent); }
+input[type=file] { width: 100%; margin-top: 8px; }
+.tv-link { display: block; padding: 10px; background: var(--soft); border-radius: 10px; font-size: 15px; overflow-wrap: anywhere; user-select: all; }
+
+.toast { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto;
+  background: var(--text); color: var(--bg); padding: 12px 14px; border-radius: 12px; text-align: center; z-index: 10; }

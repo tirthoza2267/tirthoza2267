@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mani Salon TV</title>
+<link rel="stylesheet" href="/tv.css">
+</head>
+<body>
+  <!-- Promo layer. The <video> is created once and is NEVER reloaded when songs change. -->
+  <video id="promo" muted autoplay loop playsinline preload="auto"></video>
+  <img id="poster" alt="" style="display:none">
+
+  <!-- Music layer: one audio element only (each extra media element costs a TV hardware decoder). -->
+  <audio id="music" preload="auto"></audio>
+
+  <div id="np" class="np" style="display:none">
+    <div class="np-icon">&#9835;</div>
+    <div class="np-text">
+      <div id="np-title" class="np-title"></div>
+      <div id="np-artist" class="np-artist"></div>
+    </div>
+  </div>
+
+  <div id="start" class="start" style="display:none">
+    <div class="start-box">
+      <div class="start-title">Mani Salon TV</div>
+      <div class="start-msg">Press <b>OK</b> on your TV remote to start the music</div>
+    </div>
+  </div>
+
+  <div id="msg" class="msg" style="display:none"></div>
+  <div id="debug" class="debug" style="display:none"></div>
+
+  <script src="/tv.js"></script>
+</body>
+</html>

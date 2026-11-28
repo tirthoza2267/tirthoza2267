@@ -1,0 +1,447 @@
+/*
+ * Mani Salon TV — TV player.
+ *
+ * Runs in the built-in web browser of a 2017 Samsung UN40MU6290 (Tizen 3.0, Chromium 47 engine),
+ * so this file is deliberately plain ES5: no let/const, arrow functions, classes, template strings,
+ * fetch, NodeList.forEach, Array.find or Object.assign. Checked by `npm run check:es5`.
+ *
+ * Two independent layers:
+ *   1. Promo layer  — a muted <video loop> whose src is only ever set when the promo itself
+ *      changes. Song changes never touch it, so the promotional video is never interrupted.
+ *   2. Music layer  — a single <audio> element that plays whatever the server says is current.
+ *
+ * The TV polls the Worker every few seconds (no WebSockets: cheaper, and nothing to keep alive
+ * on an old TV). Patterns adapted from ScreenTinker's Tizen player (MIT, see THIRD_PARTY_NOTICES.md):
+ * muted+playsinline video with an 'ended' fallback when `loop` is ignored, a separate audio element
+ * that is left alone when unchanged, and the Samsung screensaver-off call.
+ */
+(function () {
+  'use strict';
+
+  // The installed Tizen app may load this file twice (server copy, then bundled fallback).
+  if (window.__maniSalonStarted) return;
+  window.__maniSalonStarted = true;
+
+  // Installed app: config.js sets MANI_CONFIG.server. Browser: same-origin, so BASE is ''.
+  var CFG = window.MANI_CONFIG || {};
+  var BASE = String(CFG.server || '').replace(/\/+$/, '');
+  var IS_APP = !!window.tizen || location.protocol === 'file:' || location.protocol === 'app:';
+
+  var POLL_MS = 3000;
+  var HEARTBEAT_MS = 30000;
+  var WATCHDOG_MS = 5000;
+  var DEBUG = /[?&]debug=1/.test(location.search);
+
+  var video = document.getElementById('promo');
+  var poster = document.getElementById('poster');
+  var audio = document.getElementById('music');
+  var npBox = document.getElementById('np');
+  var npTitle = document.getElementById('np-title');
+  var npArtist = document.getElementById('np-artist');
+  var startBox = document.getElementById('start');
+  var debugBox = document.getElementById('debug');
+
+  var bootAt = Date.now();
+  var state = null;          // last state from the server
+  var loadedN = 0;           // play number of the track loaded in <audio>
+  var cmdSeq = null;         // last one-shot command seen
+  var videoUrl = '';         // promo currently in <video>
+  var videoFailedAt = 0;     // when the promo last failed to play (falls back to the image)
+  var needsStart = false;    // browser blocked autoplay with sound: waiting for OK button
+  var autoplayWorked = false;
+  var reportingEnd = false;
+  var trackErrors = 0;       // consecutive track failures (offline / bad files)
+  var pollFailures = 0;
+  var errors = [];
+  var lastVideoTime = -1, videoStuck = 0;
+  var lastAudioTime = -1, audioStuck = 0;
+  var intendedVideoPause = false;
+  var bothPlayingSec = 0;    // seconds the promo video and music have played at the same time
+  var platform = detectPlatform();
+  var msgBox = document.getElementById('msg');
+
+  function abs(url) { return url && url.charAt(0) === '/' ? BASE + url : url; }
+
+  function detectPlatform() {
+    var p = { mode: IS_APP ? 'tizen-app' : 'browser', tizen: '', model: '', firmware: '' };
+    try { p.tizen = window.tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version'); } catch (e) {}
+    try { p.model = window.webapis.productinfo.getRealModel(); } catch (e) {}
+    try { p.firmware = window.webapis.productinfo.getFirmware(); } catch (e) {}
+    return p;
+  }
+
+  function showMsg(text) {
+    if (!msgBox) return;
+    msgBox.textContent = text || '';
+    msgBox.style.display = text ? '' : 'none';
+  }
+
+  // ------------------------------------------------------------------ utilities
+
+  function log(msg) {
+    var line = new Date().toTimeString().slice(0, 8) + ' ' + msg;
+    errors.push(line);
+    if (errors.length > 20) errors.shift();
+    if (DEBUG || debugBox.style.display !== 'none') renderDebug();
+  }
+
+  function renderDebug() {
+    debugBox.style.display = 'block';
+    var s = state || {};
+    debugBox.textContent =
+      'Mani Salon TV  (press UP to hide)\n' +
+      'UA: ' + navigator.userAgent + '\n' +
+      'state rev: ' + s.rev + '  playing: ' + s.playing + '  vol: ' + s.volume + '\n' +
+      'track n=' + loadedN + ' ' + (s.current ? s.current.title : '-') + '\n' +
+      'audio: paused=' + audio.paused + ' t=' + Math.round(audio.currentTime) + '/' + Math.round(audio.duration || 0) +
+      ' readyState=' + audio.readyState + '\n' +
+      'video: ' + videoUrl + ' paused=' + video.paused + ' t=' + Math.round(video.currentTime) +
+      ' failed=' + (videoFailedAt ? 'yes' : 'no') + '\n' +
+      'needsStart=' + needsStart + ' pollFailures=' + pollFailures + '\n\n' +
+      errors.slice(-12).join('\n');
+  }
+
+  function xhr(method, url, body, cb) {
+    var req = new XMLHttpRequest();
+    req.open(method, BASE + url, true);
+    req.timeout = 10000;
+    // text/plain keeps this a "simple" CORS request (no preflight) when running as an installed app.
+    if (body) req.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+    req.onreadystatechange = function () {
+      if (req.readyState !== 4) return;
+      var data = null;
+      try { data = JSON.parse(req.responseText); } catch (e) {}
+      if (req.status >= 200 && req.status < 300 && data) cb(null, data);
+      else cb(new Error('HTTP ' + req.status), data);
+    };
+    req.ontimeout = function () { /* onreadystatechange fires with status 0 */ };
+    req.send(body ? JSON.stringify(body) : null);
+  }
+
+  // play() returns a Promise on newer engines and undefined on Chromium 47.
+  function safePlay(el, onBlocked) {
+    var p;
+    try { p = el.play(); } catch (e) { if (onBlocked) onBlocked(e); return; }
+    if (p && typeof p.then === 'function') {
+      p.then(null, function (e) {
+        if (e && e.name === 'NotAllowedError' && onBlocked) onBlocked(e);
+        else if (e && e.name !== 'AbortError') log('play() failed: ' + e.name);
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ start / autoplay
+
+  function showStart() {
+    if (needsStart) return;
+    needsStart = true;
+    startBox.style.display = '';
+    log('autoplay with sound blocked: waiting for OK');
+  }
+
+  function userStart() {
+    needsStart = false;
+    startBox.style.display = 'none';
+    var de = document.documentElement;
+    try {
+      var rfs = de.requestFullscreen || de.webkitRequestFullscreen || de.webkitRequestFullScreen;
+      if (rfs && !(document.fullscreenElement || document.webkitFullscreenElement)) rfs.call(de);
+    } catch (e) {}
+    if (displayMode() === 'video') safePlay(video);
+    if (state && state.playing) safePlay(audio);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (k === 13 || k === 32) { userStart(); e.preventDefault(); }       // OK / Enter
+    else if (k === 38) {                                                // Up: toggle diagnostics
+      if (debugBox.style.display === 'none') renderDebug(); else debugBox.style.display = 'none';
+    }
+  });
+  document.addEventListener('click', userStart);
+
+  // ------------------------------------------------------------------ promo layer
+
+  function displayMode() {
+    if (!state) return 'video';
+    if (state.display === 'image' || !state.video) return 'image';
+    if (videoFailedAt && Date.now() - videoFailedAt < 120000) return 'image'; // retry video every 2 min
+    return 'video';
+  }
+
+  function applyPromo() {
+    var mode = displayMode();
+    if (mode === 'video') {
+      var want = abs(state.video.url);
+      if (want !== videoUrl) {
+        videoUrl = want;
+        lastVideoTime = -1; videoStuck = 0;
+        video.src = want;          // only place the promo src is ever set
+        safePlay(video);
+      } else if (video.paused) {
+        safePlay(video);
+      }
+      video.style.display = '';
+      poster.style.display = 'none';
+    } else {
+      if (state.image && poster.getAttribute('src') !== abs(state.image.url)) poster.src = abs(state.image.url);
+      poster.style.display = state.image ? '' : 'none';
+      video.style.display = 'none';
+      if (videoUrl) {
+        // Release the hardware video decoder while showing the image.
+        intendedVideoPause = true;
+        try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
+        intendedVideoPause = false;
+        videoUrl = '';
+      }
+    }
+  }
+
+  // Some TV engines ignore `loop`; restart manually so the promo loops indefinitely.
+  video.addEventListener('ended', function () {
+    try { video.currentTime = 0; } catch (e) {}
+    safePlay(video);
+  });
+  video.addEventListener('error', function () {
+    if (!videoUrl) return;
+    log('promo video error code ' + (video.error ? video.error.code : '?') + ' -> showing image');
+    videoFailedAt = Date.now();
+    videoUrl = '';
+    if (state) applyPromo();
+  });
+  // If the TV pauses the promo by itself (e.g. while the music element switches tracks), resume it.
+  video.addEventListener('pause', function () {
+    if (intendedVideoPause || !videoUrl) return;
+    setTimeout(function () { if (videoUrl && video.paused) safePlay(video); }, 300);
+  });
+  video.addEventListener('playing', function () { videoFailedAt = 0; });
+
+  // ------------------------------------------------------------------ music layer
+
+  function loadTrack(cur) {
+    loadedN = cur.n;
+    lastAudioTime = -1; audioStuck = 0;
+    audio.src = abs(cur.url);
+    if (state && typeof state.volume === 'number') audio.volume = state.volume;
+    if (state && state.playing) {
+      safePlay(audio, showStart);
+      // Chromium 47 has no play() promise: detect a silent autoplay block another way.
+      setTimeout(function () {
+        if (!autoplayWorked && audio.paused && state && state.playing && audio.readyState >= 2) showStart();
+      }, 2500);
+    }
+    updateNowPlaying();
+    log('loaded track n=' + cur.n + ' ' + cur.title);
+  }
+
+  function updateNowPlaying() {
+    var cur = state && state.current;
+    if (!cur || !state.showNowPlaying) { npBox.style.display = 'none'; return; }
+    npTitle.textContent = cur.title || '';
+    npArtist.textContent = cur.artist || '';
+    npArtist.style.display = cur.artist ? '' : 'none';
+    npBox.style.display = '';
+  }
+
+  function reportEnded(reason) {
+    if (reportingEnd || !loadedN) return;
+    reportingEnd = true;
+    var n = loadedN;
+    log('track n=' + n + ' ' + reason);
+    // Nightly refresh at a song boundary (02:00-05:00) keeps a long-running TV browser healthy.
+    var hour = new Date().getHours();
+    var longUp = Date.now() - bootAt > 20 * 3600 * 1000;
+    xhr('POST', '/api/tv/ended', { n: n }, function (err, data) {
+      reportingEnd = false;
+      if (err) { log('ended report failed: ' + err.message); return; }
+      if (longUp && autoplayWorked && hour >= 2 && hour < 5) { location.reload(); return; }
+      apply(data);
+    });
+  }
+
+  audio.addEventListener('ended', function () { trackErrors = 0; reportEnded('ended'); });
+  audio.addEventListener('playing', function () {
+    autoplayWorked = true;
+    trackErrors = 0;
+    if (needsStart) { needsStart = false; startBox.style.display = 'none'; }
+  });
+  audio.addEventListener('error', function () {
+    if (!audio.getAttribute('src')) return;
+    trackErrors++;
+    log('audio error code ' + (audio.error ? audio.error.code : '?') + ' (' + trackErrors + ' in a row)');
+    // Skip the bad track; back off if everything is failing (e.g. internet down).
+    var wait = trackErrors > 3 ? 20000 : 2000;
+    setTimeout(function () { reportEnded('failed'); }, wait);
+  });
+
+  // ------------------------------------------------------------------ apply server state
+
+  function apply(s) {
+    if (!s || !s.rev) return;
+    state = s;
+
+    applyPromo();
+
+    if (s.current && s.current.n !== loadedN) {
+      loadTrack(s.current);
+    } else if (!s.current && audio.getAttribute('src')) {
+      audio.pause();
+    }
+
+    if (typeof s.volume === 'number' && Math.abs(audio.volume - s.volume) > 0.005) audio.volume = s.volume;
+
+    if (s.playing) {
+      if (audio.paused && !needsStart && loadedN && !reportingEnd && audio.readyState >= 1) safePlay(audio, showStart);
+    } else if (!audio.paused) {
+      audio.pause();
+    }
+
+    if (s.cmd) {
+      if (cmdSeq === null) cmdSeq = s.cmd.seq;
+      else if (s.cmd.seq !== cmdSeq) {
+        cmdSeq = s.cmd.seq;
+        if (s.cmd.type === 'restart') { try { audio.currentTime = 0; } catch (e) {} }
+        if (s.cmd.type === 'reload') { location.reload(); return; }
+      }
+    }
+
+    updateNowPlaying();
+    if (debugBox.style.display !== 'none') renderDebug();
+  }
+
+  var pollTimer = null, polling = false;
+  function poll() {
+    if (polling) return;
+    polling = true;
+    clearTimeout(pollTimer);
+    xhr('GET', '/api/tv/state?r=' + Date.now(), null, function (err, data) {
+      polling = false;
+      if (err) {
+        pollFailures++;
+        if (pollFailures === 1 || pollFailures % 20 === 0) log('poll failed: ' + err.message);
+        if (!state && pollFailures >= 2) showMsg('Connecting to Mani Salon TV server… check the TV\'s internet connection.');
+      } else {
+        pollFailures = 0;
+        showMsg('');
+        apply(data);
+      }
+      // Back off gently while offline; media already loaded keeps playing meanwhile.
+      var delay = pollFailures ? Math.min(30000, POLL_MS * (1 + pollFailures)) : POLL_MS;
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(poll, delay);
+    });
+  }
+  poll.now = function () { pollFailures = 0; poll(); };
+
+  // ------------------------------------------------------------------ watchdog + heartbeat
+
+  function watchdog() {
+    if (!state) return;
+    // Promo frozen (decoder hiccup / network stall) for ~20 s -> reload just the promo.
+    if (videoUrl && !video.paused) {
+      if (video.currentTime === lastVideoTime) videoStuck++; else videoStuck = 0;
+      lastVideoTime = video.currentTime;
+      if (videoStuck >= 4) {
+        log('promo stalled -> reloading promo');
+        var u = videoUrl; videoUrl = ''; videoStuck = 0;
+        video.src = u; videoUrl = u; safePlay(video);
+      }
+    }
+    // Music stalled while it should be playing -> skip to the next song.
+    if (state.playing && loadedN && !audio.paused && !reportingEnd) {
+      if (audio.currentTime === lastAudioTime) audioStuck++; else audioStuck = 0;
+      lastAudioTime = audio.currentTime;
+      if (audioStuck >= 6) { audioStuck = 0; reportEnded('stalled'); }
+    }
+    // Music paused unexpectedly while it should be playing -> nudge it.
+    if (state.playing && loadedN && audio.paused && !needsStart && !reportingEnd && audio.readyState >= 2) {
+      safePlay(audio, showStart);
+    }
+    // Diagnostics: proves the TV can decode the promo video and the music at the same time.
+    if (videoUrl && !video.paused && !audio.paused && audio.currentTime > 0) bothPlayingSec += WATCHDOG_MS / 1000;
+    keepAwake();
+  }
+
+  function heartbeat() {
+    xhr('POST', '/api/tv/heartbeat', {
+      n: loadedN,
+      position: audio.currentTime || 0,
+      duration: audio.duration || 0,
+      audioPaused: audio.paused,
+      videoOk: !videoFailedAt,
+      needsStart: needsStart,
+      errors: errors.slice(-5),
+      uptime: Math.round((Date.now() - bootAt) / 1000),
+      bothPlayingSec: bothPlayingSec,
+      autoplayWorked: autoplayWorked,
+      platform: platform,
+      engine: navigator.userAgent
+    }, function () {});
+  }
+
+  // Samsung screensaver-off. Only exists when wrapped as an installed Tizen app (webapis);
+  // harmless no-op in the TV browser, where the playing video keeps the screen awake.
+  // Adapted from ScreenTinker tizen/js/app.js keepAwake() (MIT).
+  function keepAwake() {
+    try {
+      if (window.webapis && window.webapis.appcommon) {
+        window.webapis.appcommon.setScreenSaver(window.webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
+      }
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------------------------ installed Tizen app
+
+  // Resume video + music whenever the app is opened again (Smart Hub, Autorun Last App, or
+  // returning from YouTube). Tizen pauses media when the app goes to the background.
+  function resumeAll(reason) {
+    log('resume: ' + reason);
+    if (state) {
+      applyPromo();
+      if (videoUrl) safePlay(video);
+      if (state.playing && loadedN) safePlay(audio, showStart);
+    }
+    poll.now();
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      // Going to the background (e.g. user opened YouTube): stop our sound.
+      try { audio.pause(); } catch (e) {}
+    } else {
+      resumeAll('app shown');
+    }
+  });
+
+  if (IS_APP) {
+    // Samsung RETURN key (10009) would close the app; ignore it so a stray press never stops the
+    // music. The HOME button still leaves the app as normal.
+    document.addEventListener('keydown', function (e) {
+      if (e.keyCode === 10009) { e.preventDefault(); showMsgBriefly('Press HOME to leave Mani Salon TV'); }
+      else if (e.keyCode === 415) { userStart(); }                 // MediaPlay
+      else if (e.keyCode === 10252 || e.keyCode === 19) {          // MediaPlayPause / MediaPause
+        if (audio.paused) safePlay(audio); else audio.pause();
+      }
+    });
+    try {
+      var keys = ['MediaPlay', 'MediaPause', 'MediaPlayPause'];
+      for (var i = 0; i < keys.length; i++) {
+        try { window.tizen.tvinputdevice.registerKey(keys[i]); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function showMsgBriefly(text) {
+    showMsg(text);
+    setTimeout(function () { showMsg(''); }, 2500);
+  }
+
+  window.onerror = function (msg, src, line) { log('JS error: ' + msg + ' @' + line); };
+
+  if (DEBUG) renderDebug();
+  log('start: ' + platform.mode + (platform.tizen ? ' tizen ' + platform.tizen : '') + ' base=' + (BASE || 'same-origin'));
+  poll();
+  setInterval(watchdog, WATCHDOG_MS);
+  setInterval(heartbeat, HEARTBEAT_MS);
+  setTimeout(heartbeat, 5000);
+})();

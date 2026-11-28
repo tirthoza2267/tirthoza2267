@@ -1,0 +1,15 @@
+# Mani Salon TV — Cloudflare Worker + static assets + R2 (all free-tier).
+name = "mani-salon-tv"
+main = "src/worker.js"
+compatibility_date = "2025-11-01"
+
+# TV player ("/") and phone remote ("/remote/") are static files: served free, no Worker request.
+[assets]
+directory = "./public"
+
+# Songs, promo videos, still images and the small shared state/library JSON files.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "mani-salon-tv-media"
+
+# Secrets (never in this file):  npx wrangler secret put REMOTE_PASSWORD

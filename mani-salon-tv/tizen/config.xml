@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Mani Salon TV — Samsung Tizen TV web app manifest.
+  Target: 2017 Samsung UN40MU6290 (Tizen 3.0). required_version 2.4 installs on Tizen 3.0+.
+
+  Lessons taken from ScreenTinker's Tizen player (MIT):
+   * NO <tizen:content-security-policy>: a declared CSP black-screened real panels (ScreenTinker #330).
+   * No partner/B2B privileges: consumer TVs don't grant them and they can block installation.
+-->
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://manisalon.tv/ManiSalonTV" version="1.0.0" viewmodes="maximized">
+    <tizen:application id="ManiSalon1.ManiSalonTV" package="ManiSalon1" required_version="2.4"/>
+    <tizen:profile name="tv-samsung"/>
+    <name>Mani Salon TV</name>
+    <description>Promotional video loop with remote-controlled background music.</description>
+    <icon src="icon.png"/>
+    <content src="index.html"/>
+
+    <tizen:setting screen-orientation="landscape" context-menu="disable"
+                   background-support="disable" encryption="disable"
+                   install-location="auto" hwkey-event="enable"/>
+    <feature name="http://tizen.org/feature/screen.size.all"/>
+
+    <!-- The app talks to the Cloudflare Worker and streams media from it. -->
+    <access origin="*" subdomains="true"/>
+
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"/>
+</widget>

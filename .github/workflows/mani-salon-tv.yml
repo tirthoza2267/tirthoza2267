@@ -1,0 +1,114 @@
+# Deploys Mani Salon TV to Cloudflare (Worker + static pages + R2) and builds the Samsung TV app.
+# Needs three repository secrets (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, REMOTE_PASSWORD
+# Without them the run is skipped with a note instead of failing.
+name: Mani Salon TV
+
+on:
+  push:
+    paths:
+      - 'mani-salon-tv/**'
+      - '.github/workflows/mani-salon-tv.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mani-salon-tv-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mani-salon-tv
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      REMOTE_PASSWORD: ${{ secrets.REMOTE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$REMOTE_PASSWORD" ]; then
+            echo "::notice::Skipping deploy: add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and REMOTE_PASSWORD repository secrets (see mani-salon-tv/README.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Install
+        if: steps.secrets.outputs.ready == 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Check TV code runs on Tizen 3.0 (ES5)
+        if: steps.secrets.outputs.ready == 'true'
+        run: npm run check:es5
+
+      - name: Create R2 bucket (first run only)
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          if npx wrangler r2 bucket list | grep -q "mani-salon-tv-media"; then
+            echo "Bucket exists"
+          else
+            npx wrangler r2 bucket create mani-salon-tv-media
+          fi
+
+      - name: Deploy Worker + pages
+        if: steps.secrets.outputs.ready == 'true'
+        id: deploy
+        run: |
+          npx wrangler deploy | tee deploy.log
+          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          if [ -z "$URL" ]; then echo "::error::Could not find the workers.dev URL in the deploy output"; exit 1; fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Set remote password
+        if: steps.secrets.outputs.ready == 'true'
+        run: printf '%s' "$REMOTE_PASSWORD" | npx wrangler secret put REMOTE_PASSWORD
+
+      - name: Make TV app icon from salon logo (if tizen/logo.png exists)
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          if [ -f tizen/logo.png ]; then
+            pip install --quiet pillow
+            python3 scripts/make-icon.py tizen/logo.png tizen/icon.png
+          else
+            echo "No tizen/logo.png yet: using the placeholder icon."
+          fi
+
+      - name: Build Samsung TV app (.wgt)
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          mkdir -p public/download
+          node scripts/build-tizen.mjs --server "${{ steps.deploy.outputs.url }}" --out public/download/ManiSalonTV.wgt
+
+      - name: Publish the app download link
+        if: steps.secrets.outputs.ready == 'true'
+        run: npx wrangler deploy
+
+      - uses: actions/upload-artifact@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          name: ManiSalonTV-wgt
+          path: mani-salon-tv/public/download/ManiSalonTV.wgt
+
+      - name: Summary
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          URL="${{ steps.deploy.outputs.url }}"
+          {
+            echo "## Mani Salon TV is live"
+            echo ""
+            echo "| | Link |"
+            echo "|---|---|"
+            echo "| TV player (browser preview) | $URL/ |"
+            echo "| Phone remote | $URL/remote/ |"
+            echo "| TV app package | $URL/download/ManiSalonTV.wgt |"
+          } >> "$GITHUB_STEP_SUMMARY"

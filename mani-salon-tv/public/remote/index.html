@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Salon Remote">
+<meta name="theme-color" content="#2a1433">
+<title>Mani Salon Remote</title>
+<link rel="stylesheet" href="/remote/remote.css">
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <form id="login-form" class="card login-card">
+      <h1>Mani Salon TV</h1>
+      <p class="muted">Remote control</p>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="btn primary wide">Log in</button>
+      <p id="login-error" class="error" hidden></p>
+    </form>
+  </section>
+
+  <main id="app" hidden>
+    <header class="top">
+      <div>
+        <div class="brand">Mani Salon TV</div>
+        <div id="tv-status" class="tv-status"><span class="dot"></span><span id="tv-status-text">Checking TV…</span></div>
+      </div>
+      <button id="logout" class="btn ghost small" type="button">Log out</button>
+    </header>
+
+    <div id="tv-warning" class="warning" hidden></div>
+
+    <section class="card now">
+      <div class="label">Now playing</div>
+      <div id="now-title" class="now-title">—</div>
+      <div id="now-artist" class="now-artist"></div>
+      <div class="progress"><div id="progress-bar"></div></div>
+      <div class="progress-times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+      <div class="transport">
+        <button class="btn round" data-action="prev" aria-label="Previous">&#9198;</button>
+        <button id="playpause" class="btn round big primary" data-action="toggle" aria-label="Play or pause">&#9208;</button>
+        <button class="btn round" data-action="next" aria-label="Next">&#9197;</button>
+      </div>
+      <div class="volume">
+        <span aria-hidden="true">&#128264;</span>
+        <input id="volume" type="range" min="0" max="100" step="1" aria-label="Volume">
+        <span id="volume-val" class="muted">80%</span>
+      </div>
+      <div id="up-next" class="muted small-text"></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="library" role="tab">Songs</button>
+      <button class="tab" data-tab="queue" role="tab">Requests <span id="queue-count" class="badge" hidden>0</span></button>
+      <button class="tab" data-tab="settings" role="tab">TV &amp; Uploads</button>
+    </nav>
+
+    <section id="tab-library" class="tabpane">
+      <input id="search" class="search" type="search" placeholder="Search songs or artists" autocomplete="off">
+      <ul id="library-list" class="list"></ul>
+      <p id="library-empty" class="muted center" hidden>No songs found.</p>
+    </section>
+
+    <section id="tab-queue" class="tabpane" hidden>
+      <ul id="queue-list" class="list"></ul>
+      <p id="queue-empty" class="muted center">No requests yet. When the queue is empty the TV plays the library on shuffle.</p>
+      <button id="clear-queue" class="btn ghost wide" data-action="clearQueue" hidden>Clear all requests</button>
+    </section>
+
+    <section id="tab-settings" class="tabpane" hidden>
+      <div class="card">
+        <h2>Screen</h2>
+        <div class="row">
+          <span>Show</span>
+          <div class="seg">
+            <button class="seg-btn" data-display="video">Promo video</button>
+            <button class="seg-btn" data-display="image">Still image</button>
+          </div>
+        </div>
+        <label class="row"><span>Promo video</span><select id="video-select"></select></label>
+        <label class="row"><span>Still image</span><select id="image-select"></select></label>
+        <label class="row switch"><span>Show song name on TV</span><input id="opt-np" type="checkbox"></label>
+        <label class="row switch"><span>Shuffle library</span><input id="opt-shuffle" type="checkbox"></label>
+        <label class="row switch"><span>Include sample songs</span><input id="opt-samples" type="checkbox"></label>
+        <div class="row buttons">
+          <button class="btn ghost small" data-action="restart" type="button">Restart song</button>
+          <button class="btn ghost small" data-action="reloadTv" type="button">Reload TV page</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Upload</h2>
+        <p class="muted small-text">Only upload music you are licensed to play in a business. Name songs
+          <b>Artist - Title.mp3</b> for best search. Videos: MP4 (H.264), up to 95&nbsp;MB.</p>
+        <label class="row"><span>Type</span>
+          <select id="upload-kind">
+            <option value="music">Songs (MP3 / M4A)</option>
+            <option value="video">Promo video (MP4)</option>
+            <option value="image">Still image (JPG / PNG)</option>
+          </select>
+        </label>
+        <input id="upload-files" type="file" multiple accept="audio/mpeg,audio/mp4,audio/aac,.mp3,.m4a,.aac">
+        <div id="upload-progress" class="upload-progress" hidden><div id="upload-bar"></div></div>
+        <p id="upload-status" class="muted small-text"></p>
+      </div>
+
+      <div class="card">
+        <h2>Uploaded files</h2>
+        <ul id="files-list" class="list compact"></ul>
+      </div>
+
+      <div class="card">
+        <h2>TV compatibility check</h2>
+        <p class="muted small-text">Filled in automatically by the TV about 30 seconds after Mani Salon TV starts.</p>
+        <ul id="compat-list" class="list compact"></ul>
+      </div>
+
+      <div class="card">
+        <h2>TV link</h2>
+        <p class="muted small-text">The installed TV app connects here. You can also open it in any browser to preview the TV screen:</p>
+        <code id="tv-link" class="tv-link"></code>
+        <p id="tv-info" class="muted small-text"></p>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" hidden></div>
+  </main>
+
+  <script src="/remote/remote.js"></script>
+</body>
+</html>

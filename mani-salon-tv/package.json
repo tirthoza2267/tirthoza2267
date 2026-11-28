@@ -1,0 +1,18 @@
+{
+  "name": "mani-salon-tv",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mani Salon TV: promo video + remote-controlled background music for a 2017 Samsung Tizen TV, hosted on Cloudflare's free tier.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check:es5": "acorn --ecma5 --silent public/tv.js && acorn --ecma5 --silent tizen/loader.js && echo 'TV code is ES5-clean'",
+    "build:tizen": "node scripts/build-tizen.mjs"
+  },
+  "devDependencies": {
+    "acorn": "8.14.0",
+    "wrangler": "4.169.0"
+  }
+}
