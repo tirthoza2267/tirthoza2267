@@ -480,7 +480,7 @@ Not verifiable without your TV: everything below.
 **To verify on the real TV** (section 4.3), in this order:
 
 - [ ] App installs from Apps2Samsung and appears under Apps with the Mani Salon icon
-- [ ] Opening it shows the plum splash for a moment, then the promo fullscreen with music
+- [ ] Opening it shows the pink logo splash for a moment, then the promo fullscreen with music
 - [ ] "TV compatibility check" on the phone turns green (installed app, Tizen 3.0, video + music)
 - [ ] Song tag appears for a few seconds when a song starts, then the screen is clean
 - [ ] Skip songs 5 times from the phone: video never flickers or restarts
