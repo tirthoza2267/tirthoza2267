@@ -280,6 +280,13 @@ To change the background colour, edit `#2a1433` in `scripts/make-icon.py`.
 * **TV & Uploads:**
   * Upload songs, promo videos and still images straight from your iPhone. Uploading a new
     promo video makes it the TV's promo automatically (the TV switches within a few seconds).
+    Uploading a file with the same name replaces it, and the TV switches to the new version.
+  * **Large videos (up to 500 MB)** are sent in 8 MB parts with a percentage, time left, and
+    automatic retry if Wi-Fi drops. The screen is kept awake while uploading. If the page is
+    closed or Safari reloads, pick the same file again and it **resumes** where it stopped.
+    Files are stored exactly as uploaded: no re-encoding, original resolution and quality.
+  * A storage meter shows how much of the free 5 GB is used. An upload that wouldn't fit is
+    refused before it starts.
   * Choose the promo video, or a still image instead of video.
   * Show or hide the song name on the TV, turn shuffle on or off, and hide the sample songs.
   * Restart the current song, or reload the TV app remotely.
@@ -297,15 +304,25 @@ TV starts, the copy built into the app runs and shows "Connecting…" until the 
 
 ## 9. Preparing music and videos
 
-**Music:** MP3 (128–320 kbps) or M4A/AAC, up to 60 MB each. Name files `Artist - Title.mp3` and
+**Music:** MP3 (128–320 kbps) or M4A/AAC, up to 100 MB each. Name files `Artist - Title.mp3` and
 the remote shows the artist and title separately for search.
 
-**Promo video:** for the 2017 TV, use MP4 with **H.264** video (AAC audio or none), **1280×720
-or 1920×1080**, 30 fps, about 2–4 Mbps, under 60 MB (a 2-minute 720p loop at 2.5 Mbps is about
-40 MB). Keep it small: the TV re-downloads it only when the file changes, but storage is 5 GB total. A 1–3 minute loop is ideal. The video plays
-**muted**, since the music provides the sound. To convert any video, use the free
-[HandBrake](https://handbrake.fr): preset **General → Fast 1080p30**, format **MP4**, and tick
-**Web Optimized**.
+**Promo video:** MP4, **up to 500 MB**, uploaded and played in its original quality. The
+UN40MU6290 decodes H.264 and HEVC up to 4K. The video plays **muted**, since the music provides
+the sound. When you pick a video, the remote shows its resolution, length and average bitrate.
+
+Two things to know about big promo files:
+
+* **Wi-Fi:** above about 25 Mbps average bitrate the remote warns that the TV may stutter on
+  Wi-Fi. A wired Ethernet cable to the TV removes that risk.
+* **Internet data:** a large file may be streamed again on each loop if the TV can't keep it all
+  in memory. Cloudflare doesn't charge for this, but it counts against your **salon internet
+  plan** if that has a data cap: a 162 MB, 2-minute loop is about 10.8 Mbps, roughly 4.9 GB per
+  hour if fully re-streamed. With an unlimited plan this doesn't matter.
+
+If you ever want a smaller file, the free [HandBrake](https://handbrake.fr) preset
+**General → Fast 1080p30** (MP4, tick **Web Optimized**) keeps 1080p and usually shrinks a promo
+by 3–5×.
 
 **Still image:** JPG or PNG, 1920×1080.
 
@@ -326,15 +343,15 @@ free plan. With the TV on 12 hours a day:
 |---|---|
 | 100,000 Worker requests / day | ~18,000 / day (TV checks in every 3 s, status every 30 s, media, phone) |
 | 100,000 Durable Object requests / day | same ~18,000 / day |
-| 5 GB Durable Object (SQLite) storage | ~4 MB per song: about 1,000 songs plus promo videos |
-| 100,000 SQLite rows read / day | ~3,000 / day (each song is ~4 rows; the TV caches the promo) |
-| 100,000 SQLite rows written / day | ~300 / day (song changes, phone commands, uploads) |
-| 13,000 GB‑s DO compute / day | a few hundred |
-| 10 ms CPU per request | streaming is not CPU time |
+| 5 GB Durable Object (SQLite) storage | e.g. a 162 MB promo + 500 songs at ~4 MB = ~2.2 GB. The app keeps 0.4 GB spare and refuses uploads beyond 4.6 GB |
+| 5,000,000 SQLite rows read / day | worst case ~60,000 / day: a 162 MB promo is 162 rows, re-streamed each loop for 12 h |
+| 100,000 SQLite rows written / day | ~300 on a normal day; a 500 MB upload writes ~1,000 |
+| 13,000 GB‑s DO compute / day | at most ~11,060: one Durable Object can't run more than 24 h × 128 MB a day |
+| 100 MB per request (upload limit) | each upload part is 8 MB |
 
-Even left on 24/7 it stays inside every limit. Cloudflare's free plan has no overage billing on
-Workers: if a limit were ever hit, requests would be refused for the rest of the day rather than
-charged. The deploy script and the app never create R2 buckets, KV namespaces or anything with
+Even left on 24/7 it stays inside every limit. Cloudflare's documentation for the free plan:
+"If you exceed any one of the free tier limits, further operations of that type will fail with
+an error." Nothing is ever charged. The deploy script and the app never create R2 buckets, KV namespaces or anything with
 a price. Your Google Sites website is unaffected.
 
 ## 11. Troubleshooting
@@ -374,6 +391,10 @@ against the deployed site; run before this was written):
 - [x] Broken radio stream: playlist resumes by itself and the remote explains why
 - [x] Compatibility card fills from the TV's reports
 - [x] Byte-range streaming is exact, including across 1 MB storage chunks
+- [x] A 166 MB 1080p video uploads in parts on real Cloudflare, survives forced
+      connection drops, resumes after the page is closed, arrives byte-identical (sha256), and the
+      TV switches to it and loops it with music playing (`scripts/e2e-upload.cjs`)
+- [x] Files over 500 MB are refused before any upload starts
 - [x] The installed-app package loads the live site's player and plays (simulated, not on a Samsung)
 - [x] TV code parses as ES5 (Tizen 3.0 / Chromium 47)
 
@@ -385,6 +406,7 @@ against the deployed site; run before this was written):
 - [ ] Press Home → YouTube → Home → Mani Salon TV: video and music resume by themselves
 - [ ] TV off/on with the remote: Autorun Last App reopens the app (or Home shows it first)
 - [ ] Radio stream from the phone plays through the TV; Stop returns to the playlist
+- [ ] Upload your 162 MB promo from the iPhone; the TV switches to it; watch 3 loops for stutter
 - [ ] Leave running for a full day: still playing at closing time, remote still shows "TV is on"
 - [ ] Unplug the internet for 2 minutes: TV shows "Connecting…", recovers on its own
 

@@ -274,47 +274,198 @@
   };
   $('upload-kind').addEventListener('change', (e) => { $('upload-files').accept = ACCEPT[e.target.value]; });
 
+  // ------------------------------------------------------------- uploads (resumable, chunked)
+  //
+  // Files are sent in 8 MB parts (Cloudflare's free plan caps one request at 100 MB). Each part is
+  // retried with back-off if the connection drops; the upload id is remembered so re-picking the
+  // same file after a reload resumes where it stopped. The bytes are stored unchanged: original
+  // resolution and quality are preserved.
+  const LIMITS_MB = { music: 100, video: 500, image: 25 };
+  const MAX_ATTEMPTS = 12;
+  const MB = 1048576;
+  let uploading = false;
+
+  const resumeKey = (f, kind) => `maniUpload:${kind}:${f.name}:${f.size}:${f.lastModified}`;
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fmtMB = (b) => (b / MB).toFixed(b < 10 * MB ? 1 : 0) + ' MB';
+
+  function setProgress(pct, line) {
+    $('upload-progress').hidden = false;
+    $('upload-bar').style.width = pct.toFixed(1) + '%';
+    $('upload-pct').hidden = false;
+    $('upload-pct').textContent = Math.floor(pct) + '%';
+    if (line !== undefined) $('upload-status').textContent = line;
+  }
+
+  // Keep the iPhone screen on while uploading: iOS suspends the page when the screen locks.
+  let wakeLock = null;
+  async function keepAwake(on) {
+    try {
+      if (on && 'wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (e) { /* not supported: fine */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && uploading) keepAwake(true); });
+
+  function waitForOnline() {
+    if (navigator.onLine !== false) return Promise.resolve();
+    return new Promise((r) => window.addEventListener('online', r, { once: true }));
+  }
+
+  // One HTTP request with upload progress. Resolves {status, data}; rejects only on network loss.
+  function send(method, url, body, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, url);
+      xhr.setRequestHeader('authorization', 'Bearer ' + token);
+      if (!(body instanceof Blob)) xhr.setRequestHeader('content-type', 'application/json');
+      xhr.timeout = 180000;
+      if (onProgress) xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded); };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch (err) {}
+        resolve({ status: xhr.status, data });
+      };
+      xhr.onerror = () => reject(new Error('connection lost'));
+      xhr.ontimeout = () => reject(new Error('timed out'));
+      xhr.send(body instanceof Blob ? body : JSON.stringify(body));
+    });
+  }
+
+  // Retries network failures and server hiccups (5xx, 409 incomplete part); gives up on real errors.
+  async function withRetry(what, fn, onWait) {
+    for (let attempt = 1; ; attempt++) {
+      let res, err;
+      try { res = await fn(); } catch (e) { err = e; }
+      if (res && res.status === 401) { logout(); throw new Error('Please log in again'); }
+      if (res && res.status < 300) return res.data;
+      const retryable = err || res.status >= 500 || res.status === 409 || res.status === 408 || res.status === 429;
+      if (!retryable || attempt >= MAX_ATTEMPTS) throw new Error((res && res.data.error) || (err && err.message) || what + ' failed');
+      const wait = Math.min(30, 2 ** (attempt - 1)) * 1000;
+      onWait(`${err ? 'Connection lost' : 'Server busy'}: retrying ${what} in ${wait / 1000}s (attempt ${attempt + 1} of ${MAX_ATTEMPTS})…`);
+      await sleep(wait);
+      await waitForOnline();
+    }
+  }
+
+  async function uploadFile(file, kind, label) {
+    if (file.size > LIMITS_MB[kind] * MB) throw new Error(`larger than ${LIMITS_MB[kind]} MB`);
+    const rk = resumeKey(file, kind);
+    const status = (t) => { $('upload-status').textContent = `${label}: ${t}`; };
+
+    const start = await withRetry('start', () => send('POST', '/api/upload/start', { kind, name: file.name, size: file.size, resumeId: store.get(rk) || '' }), status);
+    store.set(rk, start.id);
+    const partSize = start.partSize;
+    const received = new Set(start.received);
+    const partBytes = (i) => Math.min(partSize, file.size - i * partSize);
+    let doneBytes = 0;
+    received.forEach((i) => { doneBytes += partBytes(i); });
+    const t0 = Date.now(), base = doneBytes;
+
+    const show = (extra) => {
+      const pct = (100 * (doneBytes + extra)) / file.size;
+      const speed = (doneBytes + extra - base) / Math.max(1, (Date.now() - t0) / 1000);
+      const left = speed > 0 ? Math.round((file.size - doneBytes - extra) / speed) : 0;
+      setProgress(pct, `${label}: ${fmtMB(doneBytes + extra)} of ${fmtMB(file.size)}` +
+        (speed > 50000 && left > 5 ? ` · about ${left >= 90 ? Math.round(left / 60) + ' min' : left + ' s'} left` : '') +
+        (start.resumed && base ? ' · resumed' : ''));
+    };
+    show(0);
+
+    for (let i = 0; i < start.parts; i++) {
+      if (received.has(i)) continue;
+      const blob = file.slice(i * partSize, i * partSize + partBytes(i));
+      await withRetry(`part ${i + 1} of ${start.parts}`, () => send('PUT', `/api/upload/part?id=${start.id}&index=${i}`, blob, (loaded) => show(loaded)), status);
+      doneBytes += partBytes(i);
+      received.add(i);
+      show(0);
+    }
+
+    setProgress(100, `${label}: finishing…`);
+    let fin;
+    try {
+      fin = await withRetry('finish', () => send('POST', '/api/upload/finish', { id: start.id }), status);
+    } catch (e) {
+      if (/expired|not found/i.test(e.message)) store.del(rk);
+      throw e;
+    }
+    store.del(rk);
+    return fin;
+  }
+
+  // Quick check of a promo video before uploading: resolution, length, average bitrate.
+  function describeVideo(file) {
+    return new Promise((resolve) => {
+      const v = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      const done = (info) => { URL.revokeObjectURL(url); resolve(info); };
+      v.preload = 'metadata';
+      v.muted = true;
+      v.onloadedmetadata = () => done({ w: v.videoWidth, h: v.videoHeight, sec: v.duration });
+      v.onerror = () => done(null);
+      setTimeout(() => done(null), 8000);
+      v.src = url;
+    });
+  }
+
   $('upload-files').addEventListener('change', async (e) => {
     const files = [...e.target.files];
     const kind = $('upload-kind').value;
+    if (!files.length || uploading) return;
+    uploading = true;
+    $('upload-files').disabled = true;
+    keepAwake(true);
     let done = 0;
-    for (const f of files) {
-      if (f.size > 95 * 1048576) { toast(f.name + ' is larger than 95 MB'); continue; }
-      $('upload-status').textContent = `Uploading ${done + 1} of ${files.length}: ${f.name}`;
+    const notes = [];
+    for (const [n, f] of files.entries()) {
+      const label = files.length > 1 ? `${n + 1} of ${files.length} · ${f.name}` : f.name;
+      if (kind === 'video') {
+        const info = await describeVideo(f);
+        if (info && info.sec > 0) {
+          const mbps = (f.size * 8) / info.sec / 1e6;
+          notes.push(`${f.name}: ${info.w}×${info.h}, ${Math.floor(info.sec / 60)}:${String(Math.round(info.sec % 60)).padStart(2, '0')}, about ${mbps.toFixed(1)} Mbps` +
+            (mbps > 25 ? ' (high bitrate: if it stutters on the TV, use HandBrake "Fast 1080p30")' : ''));
+          $('upload-note').textContent = notes.join(' · ');
+          $('upload-note').hidden = false;
+        }
+      }
       try {
-        await uploadOne(f, kind);
+        await uploadFile(f, kind, label);
         done++;
       } catch (err) {
         toast(f.name + ': ' + err.message);
+        $('upload-status').textContent = `${f.name}: ${err.message}. Pick the same file again to resume.`;
       }
     }
+    uploading = false;
+    keepAwake(false);
+    $('upload-files').disabled = false;
+    $('upload-pct').hidden = true;
     $('upload-progress').hidden = true;
-    $('upload-status').textContent = done ? `Uploaded ${done} file${done > 1 ? 's' : ''}.` : '';
+    if (done) $('upload-status').textContent = `Uploaded ${done} file${done > 1 ? 's' : ''}.` + (kind === 'video' ? ' The TV switches to it within a few seconds.' : '');
     e.target.value = '';
     await loadLibrary();
     await refresh();
   });
 
-  // XHR (not fetch) so we can show upload progress.
-  function uploadOne(file, kind) {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('PUT', `/api/upload?kind=${kind}&name=${encodeURIComponent(file.name)}`);
-      xhr.setRequestHeader('authorization', 'Bearer ' + token);
-      xhr.upload.onprogress = (ev) => {
-        if (!ev.lengthComputable) return;
-        $('upload-progress').hidden = false;
-        $('upload-bar').style.width = (100 * ev.loaded / ev.total).toFixed(0) + '%';
-      };
-      xhr.onload = () => {
-        let data = {};
-        try { data = JSON.parse(xhr.responseText); } catch (err) {}
-        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-        else reject(new Error(data.error || 'Upload failed (' + xhr.status + ')'));
-      };
-      xhr.onerror = () => reject(new Error('Network error'));
-      xhr.send(file);
-    });
+  // Warn before closing the page mid-upload (the upload can still be resumed later).
+  window.addEventListener('beforeunload', (e) => { if (uploading) { e.preventDefault(); e.returnValue = ''; } });
+
+  // Storage meter (free plan: 5 GB total).
+  async function loadStorage() {
+    try {
+      const st = await api('/api/storage');
+      const pct = (100 * st.bytes) / st.budget;
+      $('storage-text').textContent = `${(st.bytes / 1024 / MB).toFixed(2)} GB of ${(st.budget / 1024 / MB).toFixed(1)} GB used (free plan)`;
+      $('storage-bar').style.width = Math.min(100, pct).toFixed(1) + '%';
+    } catch (e) { /* ignore */ }
   }
 
   async function deleteFile(id) {
@@ -335,6 +486,7 @@
     try {
       library = (await api('/api/library')).items;
     } catch (e) { /* shown elsewhere */ }
+    loadStorage();
   }
 
   async function refresh() {

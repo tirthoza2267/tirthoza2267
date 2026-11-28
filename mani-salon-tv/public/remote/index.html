@@ -115,7 +115,9 @@
       <div class="card">
         <h2>Upload</h2>
         <p class="muted small-text">Only upload music you are licensed to play in a business. Name songs
-          <b>Artist - Title.mp3</b> for best search. Videos: MP4 (H.264), up to 95&nbsp;MB.</p>
+          <b>Artist - Title.mp3</b> for best search. Promo videos: MP4 (H.264), up to 500&nbsp;MB, uploaded
+          unchanged in original quality. Keep this page open while it uploads; if the connection drops it
+          retries by itself, and picking the same file again resumes where it stopped.</p>
         <label class="row"><span>Type</span>
           <select id="upload-kind">
             <option value="music">Songs (MP3 / M4A)</option>
@@ -124,12 +126,18 @@
           </select>
         </label>
         <input id="upload-files" type="file" multiple accept="audio/mpeg,audio/mp4,audio/aac,.mp3,.m4a,.aac">
-        <div id="upload-progress" class="upload-progress" hidden><div id="upload-bar"></div></div>
-        <p id="upload-status" class="muted small-text"></p>
+        <div class="upload-row">
+          <div id="upload-progress" class="upload-progress" hidden><div id="upload-bar"></div></div>
+          <span id="upload-pct" class="upload-pct" hidden>0%</span>
+        </div>
+        <p id="upload-status" class="muted small-text" aria-live="polite"></p>
+        <p id="upload-note" class="muted small-text" hidden></p>
       </div>
 
       <div class="card">
         <h2>Uploaded files</h2>
+        <div class="upload-progress storage"><div id="storage-bar"></div></div>
+        <p id="storage-text" class="muted small-text"></p>
         <ul id="files-list" class="list compact"></ul>
       </div>
 

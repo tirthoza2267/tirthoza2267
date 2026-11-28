@@ -116,3 +116,9 @@ input[type=file] { width: 100%; margin-top: 8px; }
 .live-now .a { font-size: 13px; color: var(--muted); }
 #live-add input { width: 100%; margin-top: 8px; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
 #live-add summary { cursor: pointer; padding: 6px 0; }
+
+.upload-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.upload-row .upload-progress { flex: 1; margin-top: 0; height: 10px; border-radius: 5px; }
+.upload-pct { font-weight: 800; font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
+.upload-progress.storage { height: 6px; margin-top: 0; }
+#storage-bar { height: 100%; width: 0; background: var(--accent); }

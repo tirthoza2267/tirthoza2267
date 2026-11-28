@@ -19,7 +19,15 @@ const MAX_HISTORY = 30;
 const MAX_QUEUE = 200;
 const MAX_LIVE_URL = 500;
 const CHUNK = 1024 * 1024; // 1 MB per SQLite row (row limit is 2 MB)
-const MAX_UPLOAD = 60 * 1024 * 1024;
+const MB = 1024 * 1024;
+const MAX_SINGLE_UPLOAD = 95 * MB; // one-request uploads (sample seeding); Cloudflare caps a request body at 100 MB
+// Large files are uploaded in parts (resumable). Each part is one request well under 100 MB.
+const PART_SIZE = 8 * MB; // must be a multiple of CHUNK
+const PART_CHUNKS = PART_SIZE / CHUNK;
+const MAX_BYTES = { music: 100 * MB, video: 500 * MB, image: 25 * MB };
+// Free plan: 5 GB of Durable Object storage in total. Keep headroom for state and SQLite overhead.
+const STORAGE_BUDGET = 4.6 * 1024 * MB;
+const UPLOAD_TTL = 48 * 3600 * 1000; // unfinished uploads are discarded after 48 h
 
 const KINDS = {
   music: { prefix: 'music/', exts: ['mp3', 'm4a', 'aac'] },
@@ -88,8 +96,10 @@ function extOf(name) {
   const m = /\.([a-z0-9]+)$/i.exec(name || '');
   return m ? m[1].toLowerCase() : '';
 }
-function mediaUrl(key) {
-  return '/media/' + key.split('/').map(encodeURIComponent).join('/');
+// `version` (upload time) makes a replaced file get a new URL, so the TV reloads it instead of
+// mixing cached bytes from the old file. The server ignores the query string.
+function mediaUrl(key, version) {
+  return '/media/' + key.split('/').map(encodeURIComponent).join('/') + (version ? '?v=' + version : '');
 }
 // "Artist - Title.mp3" -> { artist, title }
 function parseName(filename) {
@@ -323,6 +333,11 @@ export class Salon extends DurableObject {
         type TEXT NOT NULL, size INTEGER NOT NULL, uploaded INTEGER NOT NULL, sample INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS chunks (key TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, idx));
+      CREATE TABLE IF NOT EXISTS uploads (
+        id TEXT PRIMARY KEY, key TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+        size INTEGER NOT NULL, parts INTEGER NOT NULL, created INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS upload_parts (id TEXT NOT NULL, idx INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (id, idx));
     `);
     this.state = null;
     this.tv = null; // last heartbeat, memory only (repopulated by the TV every 30 s)
@@ -337,7 +352,7 @@ export class Salon extends DurableObject {
 
   uploaded() {
     const rows = this.sql.exec('SELECT key, kind, title, artist, size, uploaded FROM files WHERE sample = 0 ORDER BY artist, title').toArray();
-    return rows.map((r) => ({ id: r.key, kind: r.kind, title: r.title, artist: r.artist, url: mediaUrl(r.key), size: r.size, uploaded: r.uploaded }));
+    return rows.map((r) => ({ id: r.key, kind: r.kind, title: r.title, artist: r.artist, url: mediaUrl(r.key, r.uploaded), size: r.size, uploaded: r.uploaded }));
   }
   library() {
     return fullLibrary(this.state, this.uploaded());
@@ -351,12 +366,13 @@ export class Salon extends DurableObject {
 
   // ---- media storage
 
-  async storeFile(request, key, kind, type, sample) {
-    const reader = request.body.getReader();
-    this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
-    let buf = new Uint8Array(CHUNK), fill = 0, idx = 0, size = 0;
+  // Streams a request body into 1 MB rows of `chunks` starting at row `firstIdx`.
+  // Returns the byte count; throws (after removing what it wrote) if more than maxBytes arrive.
+  async writeChunks(body, key, firstIdx, maxBytes) {
+    const reader = body.getReader();
+    let buf = new Uint8Array(CHUNK), fill = 0, idx = firstIdx, size = 0;
     const flush = () => {
-      this.sql.exec('INSERT INTO chunks (key, idx, data) VALUES (?, ?, ?)', key, idx++, buf.slice(0, fill).buffer);
+      this.sql.exec('INSERT OR REPLACE INTO chunks (key, idx, data) VALUES (?, ?, ?)', key, idx++, buf.slice(0, fill).buffer);
       fill = 0;
     };
     for (;;) {
@@ -367,20 +383,52 @@ export class Salon extends DurableObject {
         const n = Math.min(CHUNK - fill, value.length - off);
         buf.set(value.subarray(off, off + n), fill);
         fill += n; off += n; size += n;
-        if (size > MAX_UPLOAD) {
-          this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
-          throw new Error('File is larger than ' + MAX_UPLOAD / 1048576 + ' MB');
+        if (size > maxBytes) {
+          this.sql.exec('DELETE FROM chunks WHERE key = ? AND idx >= ? AND idx < ?', key, firstIdx, idx + 1);
+          throw new Error('Too much data: expected at most ' + maxBytes + ' bytes');
         }
         if (fill === CHUNK) flush();
       }
     }
     if (fill || size === 0) flush();
+    return size;
+  }
+
+  async storeFile(request, key, kind, type, sample) {
+    this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
+    const size = await this.writeChunks(request.body, key, 0, MAX_SINGLE_UPLOAD);
     const parsed = parseName(key.slice(key.indexOf('/') + 1));
     this.sql.exec(
       'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       key, kind, parsed.title, parsed.artist, type, size, Date.now(), sample ? 1 : 0,
     );
     return size;
+  }
+
+  storageUsed() {
+    const files = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM files').one().b;
+    const pending = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM uploads').one().b;
+    return files + pending;
+  }
+
+  dropUpload(id) {
+    this.sql.exec('DELETE FROM chunks WHERE key = ?', 'tmp/' + id);
+    this.sql.exec('DELETE FROM upload_parts WHERE id = ?', id);
+    this.sql.exec('DELETE FROM uploads WHERE id = ?', id);
+  }
+
+  // After a new file is in place: point the promo/now-playing at the new version.
+  afterFileStored(key, kind, filename, version) {
+    const s = this.state;
+    const url = mediaUrl(key, version);
+    if (kind !== 'music') {
+      const usingSample = !s[kind] || s[kind].id.startsWith('samples/');
+      if (usingSample || s[kind].id === key) s[kind] = { id: key, url, title: parseName(filename).title };
+    } else {
+      if (s.current && s.current.id === key) s.current = { ...s.current, url };
+      s.queue = s.queue.map((q) => (q.id === key ? { ...q, url } : q));
+    }
+    ensurePlayable(s, this.uploaded());
   }
 
   serveMedia(request, key) {
@@ -413,7 +461,8 @@ export class Salon extends DurableObject {
         const data = new Uint8Array(row.data);
         const from = pos - idx * CHUNK;
         const to = Math.min(data.length, end - idx * CHUNK + 1);
-        controller.enqueue(data.slice(from, to));
+        // Whole rows go out as-is (no copy); only the first/last row of a range is trimmed.
+        controller.enqueue(from === 0 && to === data.length ? data : data.subarray(from, to));
         pos += to - from;
         idx++;
       },
@@ -520,12 +569,110 @@ export class Salon extends DurableObject {
         const sample = url.searchParams.get('sample') === '1' && SAMPLES.some((x) => x.id === 'samples/' + filename);
         const key = (sample ? 'samples/' : KINDS[kind].prefix) + filename;
         try { await this.storeFile(request, key, kind, CONTENT_TYPES[ext], sample); } catch (e) { return errorJson(e.message, 413); }
-        if (!sample && kind !== 'music' && (!s[kind] || s[kind].id.startsWith('samples/'))) {
-          s[kind] = { id: key, url: mediaUrl(key), title: parseName(filename).title }; // first real promo replaces the sample
-        }
-        ensurePlayable(s, this.uploaded());
+        if (sample) ensurePlayable(s, this.uploaded());
+        else this.afterFileStored(key, kind, filename, this.sql.exec('SELECT uploaded FROM files WHERE key = ?', key).one().uploaded);
         await this.save();
         return json({ ok: true, id: key });
+      }
+
+      // ---- resumable uploads (any size up to MAX_BYTES[kind]) ------------------------------
+      // 1. POST /api/upload/start  {kind, name, size, resumeId?} -> {id, partSize, parts, received[]}
+      // 2. PUT  /api/upload/part?id=&index=  (body = that part's bytes; safe to retry)
+      // 3. POST /api/upload/finish {id}  -> swaps the new file in atomically
+      if (path === '/api/upload/start' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const kind = String(body.kind || '');
+        if (!KINDS[kind]) return errorJson('Unknown upload type');
+        const filename = sanitizeFilename(body.name);
+        const ext = extOf(filename);
+        if (!filename || !KINDS[kind].exts.includes(ext)) return errorJson('Allowed ' + kind + ' file types: ' + KINDS[kind].exts.join(', '));
+        const size = Number(body.size);
+        if (!(size > 0) || !Number.isInteger(size)) return errorJson('Missing file size');
+        if (size > MAX_BYTES[kind]) return errorJson(`${kind === 'video' ? 'Videos' : kind === 'music' ? 'Songs' : 'Images'} can be up to ${MAX_BYTES[kind] / MB} MB; this file is ${Math.ceil(size / MB)} MB`, 413);
+        const key = KINDS[kind].prefix + filename;
+
+        // Clean out abandoned uploads.
+        for (const u of this.sql.exec('SELECT id FROM uploads WHERE created < ?', Date.now() - UPLOAD_TTL).toArray()) this.dropUpload(u.id);
+
+        // Resume an upload of the same file if the phone still has its id.
+        const resumeId = String(body.resumeId || '');
+        if (resumeId) {
+          const u = this.sql.exec('SELECT * FROM uploads WHERE id = ?', resumeId).toArray()[0];
+          if (u && u.key === key && u.size === size) {
+            const received = this.sql.exec('SELECT idx FROM upload_parts WHERE id = ? ORDER BY idx', resumeId).toArray().map((r) => r.idx);
+            return json({ id: u.id, partSize: PART_SIZE, parts: u.parts, received, resumed: true });
+          }
+        }
+
+        // Free-plan storage guard (replacing a file frees its old size).
+        const replacing = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM files WHERE key = ?', key).one().b;
+        const after = this.storageUsed() - replacing + size;
+        if (after > STORAGE_BUDGET) {
+          return errorJson(`Not enough free storage: this would use ${(after / 1024 / MB).toFixed(2)} GB of the 4.6 GB kept free on the free plan. Delete unused videos or songs first.`, 507);
+        }
+
+        const id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+        const parts = Math.ceil(size / PART_SIZE);
+        this.sql.exec('INSERT INTO uploads (id, key, kind, name, size, parts, created) VALUES (?, ?, ?, ?, ?, ?, ?)', id, key, kind, filename, size, parts, Date.now());
+        return json({ id, partSize: PART_SIZE, parts, received: [], resumed: false });
+      }
+
+      if (path === '/api/upload/part' && method === 'PUT') {
+        const id = url.searchParams.get('id') || '';
+        const index = Number(url.searchParams.get('index'));
+        const u = this.sql.exec('SELECT * FROM uploads WHERE id = ?', id).toArray()[0];
+        if (!u) return errorJson('Upload not found or expired. Start it again.', 404);
+        if (!Number.isInteger(index) || index < 0 || index >= u.parts) return errorJson('Bad part number');
+        if (!request.body) return errorJson('Empty part');
+        const expected = index === u.parts - 1 ? u.size - index * PART_SIZE : PART_SIZE;
+        const tmp = 'tmp/' + id;
+        const first = index * PART_CHUNKS;
+        // Retry-safe: a part sent twice simply overwrites its own rows.
+        this.sql.exec('DELETE FROM upload_parts WHERE id = ? AND idx = ?', id, index);
+        this.sql.exec('DELETE FROM chunks WHERE key = ? AND idx >= ? AND idx < ?', tmp, first, first + PART_CHUNKS);
+        let got;
+        try { got = await this.writeChunks(request.body, tmp, first, expected); } catch (e) { return errorJson('Part ' + index + ' was larger than expected', 400); }
+        if (got !== expected) {
+          this.sql.exec('DELETE FROM chunks WHERE key = ? AND idx >= ? AND idx < ?', tmp, first, first + PART_CHUNKS);
+          return errorJson(`Part ${index} arrived incomplete (${got} of ${expected} bytes); send it again`, 409);
+        }
+        this.sql.exec('INSERT INTO upload_parts (id, idx, size) VALUES (?, ?, ?)', id, index, got);
+        const done = this.sql.exec('SELECT COUNT(*) AS n FROM upload_parts WHERE id = ?', id).one().n;
+        return json({ ok: true, index, received: done, parts: u.parts });
+      }
+
+      if (path === '/api/upload/finish' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const id = String(body.id || '');
+        const u = this.sql.exec('SELECT * FROM uploads WHERE id = ?', id).toArray()[0];
+        if (!u) return errorJson('Upload not found or expired. Start it again.', 404);
+        const got = this.sql.exec('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM upload_parts WHERE id = ?', id).one();
+        if (got.n !== u.parts || got.b !== u.size) {
+          const received = this.sql.exec('SELECT idx FROM upload_parts WHERE id = ? ORDER BY idx', id).toArray().map((r) => r.idx);
+          return json({ error: `Upload incomplete: ${got.n} of ${u.parts} parts`, received }, 409);
+        }
+        const version = Date.now();
+        const parsed = parseName(u.name);
+        // Swap in the new file in one transaction: the TV never sees half a file.
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec('DELETE FROM chunks WHERE key = ?', u.key);
+          this.sql.exec('UPDATE chunks SET key = ? WHERE key = ?', u.key, 'tmp/' + id);
+          this.sql.exec(
+            'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
+            u.key, u.kind, parsed.title, parsed.artist, CONTENT_TYPES[extOf(u.name)], u.size, version,
+          );
+          this.sql.exec('DELETE FROM upload_parts WHERE id = ?', id);
+          this.sql.exec('DELETE FROM uploads WHERE id = ?', id);
+        });
+        this.afterFileStored(u.key, u.kind, u.name, version);
+        await this.save();
+        return json({ ok: true, id: u.key, size: u.size });
+      }
+
+      if (path === '/api/upload/cancel' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        this.dropUpload(String(body.id || ''));
+        return json({ ok: true });
       }
 
       if (path === '/api/library/delete' && method === 'POST') {
@@ -543,7 +690,7 @@ export class Salon extends DurableObject {
 
       if (path === '/api/storage' && method === 'GET') {
         const row = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files').toArray()[0];
-        return json({ bytes: row.bytes, files: row.files, databaseSize: this.sql.databaseSize });
+        return json({ bytes: row.bytes, files: row.files, budget: STORAGE_BUDGET, databaseSize: this.sql.databaseSize });
       }
 
       return errorJson('Not found', 404);
