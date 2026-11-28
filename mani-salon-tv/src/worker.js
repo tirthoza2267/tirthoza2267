@@ -179,9 +179,11 @@ function ensurePlayable(state, uploaded, playMusic) {
   if (!state.current && music.length) advance(state, music);
   else refreshNextUp(state, music);
   for (const kind of ['video', 'image']) {
+    const cur = state[kind] && lib.find((i) => i.id === state[kind].id);
+    if (cur && !state[kind].size && cur.size) state[kind] = { ...state[kind], size: cur.size }; // backfill for older state
     if (!state[kind] || !lib.some((i) => i.id === state[kind].id)) {
       const first = lib.find((i) => i.kind === kind && !i.sample) || lib.find((i) => i.kind === kind);
-      state[kind] = first ? { id: first.id, url: first.url, title: first.title } : null;
+      state[kind] = first ? { id: first.id, url: first.url, title: first.title, size: first.size || 0 } : null;
     }
   }
 }
@@ -314,7 +316,7 @@ function applyControl(s, body, lib, playMusic) {
       const kind = action === 'setVideo' ? 'video' : 'image';
       const t = find(body.id);
       if (!t || t.kind !== kind) throw new Error('Not found');
-      s[kind] = { id: t.id, url: t.url, title: t.title };
+      s[kind] = { id: t.id, url: t.url, title: t.title, size: t.size || 0 };
       break;
     }
     default:
@@ -521,7 +523,10 @@ export class Salon extends DurableObject {
     const url = mediaUrl(key, version);
     if (kind !== 'music') {
       const usingSample = !s[kind] || s[kind].id.startsWith('samples/');
-      if (usingSample || s[kind].id === key) s[kind] = { id: key, url, title: parseName(filename).title };
+      if (usingSample || s[kind].id === key) {
+        const size = this.sql.exec('SELECT size FROM files WHERE key = ?', key).one().size;
+        s[kind] = { id: key, url, title: parseName(filename).title, size };
+      }
     } else {
       if (s.current && s.current.id === key) s.current = { ...s.current, url };
       s.queue = s.queue.map((q) => (q.id === key ? { ...q, url } : q));
@@ -568,7 +573,11 @@ export class Salon extends DurableObject {
         idx++;
       },
     });
-    return new Response(body, { status, headers });
+    // FixedLengthStream keeps an exact Content-Length on the response (a plain stream would be sent
+    // chunked). TV media players and the TV's memory-copy size check both rely on it.
+    const fixed = new FixedLengthStream(end - start + 1);
+    body.pipeTo(fixed.writable).catch(() => {});
+    return new Response(fixed.readable, { status, headers });
   }
 
   // ---- request handling (the Worker forwards /api/* and /media/* here)

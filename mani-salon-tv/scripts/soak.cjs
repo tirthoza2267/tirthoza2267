@@ -24,7 +24,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
       clearInterval(watch);
       new MutationObserver(() => {
         for (const line of d.textContent.split('\n')) {
-          if (/offline|back online|failed|stalled/.test(line) && window.__offlineLog.indexOf(line) < 0) window.__offlineLog.push(line);
+          if (/^\d\d:\d\d:\d\d .*(offline|back online|failed|stalled|memory|streaming)/.test(line) && window.__offlineLog.indexOf(line) < 0) window.__offlineLog.push(line);
         }
       }).observe(d, { childList: true, characterData: true, subtree: true });
     }, 200);
@@ -77,8 +77,16 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const silentPct = (100 * m.silent) / total;
   ok(cuts >= Math.floor(MINUTES / 3) - 1, `${cuts} internet outages of 45 s simulated on a 2 Mbps link`);
   ok(m.songs >= Math.floor(MINUTES * 60 / 50) - 2, `${m.songs} song changes`);
-  ok(m.loops >= Math.floor(MINUTES * 60 / 20) - 3, `promo looped ${m.loops} times`);
-  ok(m.promoMem === 1, 'promo switched to its in-memory copy (loops need no network)');
+  const dur = await tv.evaluate(() => document.getElementById('promo').duration || 0);
+  const size = await tv.evaluate(async () => {
+    const v = (await (await fetch('/api/tv/state')).json()).video;
+    if (v.size) return v.size;
+    const h = await fetch(v.url, { method: 'HEAD' }); // samples don't carry a size in the state
+    return Number(h.headers.get('content-length')) || 0;
+  });
+  ok(dur > 0 && m.loops >= Math.floor((MINUTES * 60) / dur) - 3, `promo (${dur.toFixed(0)} s) looped ${m.loops} times`);
+  if (size && size <= 100 * 1048576) ok(m.promoMem === 1, `promo (${(size / 1048576).toFixed(0)} MB) switched to its in-memory copy (loops need no network)`);
+  else ok(m.promoMem === 0, `promo (${(size / 1048576).toFixed(0)} MB) is over 100 MB and correctly NOT copied into memory`);
   ok(silentPct < 3, `music silent ${m.silent}s of ${total}s (${silentPct.toFixed(1)}%), including every outage`);
   ok(m.frozen < 10, `promo frozen for ${m.frozen}s`);
   ok(!errors.length, 'no JS errors' + (errors.length ? ': ' + errors.join('; ') : ''));

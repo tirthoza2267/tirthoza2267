@@ -466,37 +466,37 @@ diagnostics panel.
 
 ## 12. Testing checklist
 
-**Verified automatically** (`node scripts/e2e.cjs <site> <password>`, a simulated TV and iPhone
-against the deployed site; run before this was written):
+**Verified automatically on real Cloudflare infrastructure** (a temporary copy of the app with its
+own storage, deleted afterwards), with a simulated TV (Chromium) and a simulated iPhone:
 
-- [x] TV page plays music and the promo video from the server storage
-- [x] Wrong password rejected; correct password logs in
-- [x] Next / previous / pause / play / volume from the phone reach the TV within a poll interval
-- [x] Song changes never reload the promo `<video>` element
-- [x] Upload from the phone, search finds it, request queues it, request plays next
-- [x] Song end advances automatically
-- [x] Radio stream: starts on the TV, playlist pauses, "Stop" resumes the playlist
-- [x] Broken radio stream: playlist resumes by itself and the remote explains why
-- [x] Compatibility card fills from the TV's reports
-- [x] Byte-range streaming is exact, including across 1 MB storage chunks
-- [x] A 166 MB 1080p video uploads in parts on real Cloudflare, survives forced
-      connection drops, resumes after the page is closed, arrives byte-identical (sha256), and the
-      TV switches to it and loops it with music playing (`scripts/e2e-upload.cjs`)
-- [x] Files over 500 MB are refused before any upload starts
-- [x] The installed-app package loads the live site's player and plays (simulated, not on a Samsung)
-- [x] TV code parses as ES5 (Tizen 3.0 / Chromium 47)
+| Test | Result |
+|---|---|
+| Regression suite, 26 checks (`scripts/e2e.cjs`): playback, login, next/pause/volume, song changes never reload the promo, upload → search → request, auto-advance, radio stream start/stop/failure, compatibility card, exact byte ranges | 26 / 26 |
+| 166 MB, 472 MB and **993 MB** 1080p videos (`scripts/e2e-upload.cjs`): 3 forced connection drops retried, page closed at 40% and **resumed at 40%**, file **byte-identical** (sha256), TV switches to it and loops it with music | all pass (993 MB in 122 s) |
+| Files over 1 GB refused before any data is sent | pass |
+| **300 songs** in one go into a new playlist (`scripts/e2e-bulk.cjs`): 12 forced drops retried, two at a time, lengths recorded ("about 3.3 h"), "Play on TV" switches the TV to the playlist | 183 MB in 81 s, all pass |
+| **30-minute** and **15-minute** playback on a **2 Mbps, 300 ms** link with the internet **cut for 45 s every 3 min** (`scripts/soak.cjs`) | music silent **0.8–0.9%** of the time incl. every outage; promo looped from memory with **0 s frozen** (15 min run); no errors; no memory growth |
+| A promo **over 100 MB** is streamed, never copied into TV memory | pass (166 MB) |
+| Deleting 2.9 GB of files frees the storage in batches | 2.9 GB freed in ~90 s; storage back to 6 MB |
+| TV code parses as ES5 (Tizen 3.0 / Chromium 47) | pass |
+
+Not verifiable without your TV: everything below.
 
 **To verify on the real TV** (section 4.3), in this order:
 
-- [ ] App installs from Apps2Samsung and appears under Apps with the icon
-- [ ] Opening it shows the promo video with music; "TV compatibility check" turns all green
+- [ ] App installs from Apps2Samsung and appears under Apps with the Mani Salon icon
+- [ ] Opening it shows the plum splash for a moment, then the promo fullscreen with music
+- [ ] "TV compatibility check" on the phone turns green (installed app, Tizen 3.0, video + music)
+- [ ] Song tag appears for a few seconds when a song starts, then the screen is clean
 - [ ] Skip songs 5 times from the phone: video never flickers or restarts
 - [ ] Press Home → YouTube → Home → Mani Salon TV: video and music resume by themselves
+- [ ] Home screen shows Mani Salon TV and YouTube side by side (section 5)
 - [ ] TV off/on with the remote: Autorun Last App reopens the app (or Home shows it first)
 - [ ] Radio stream from the phone plays through the TV; Stop returns to the playlist
 - [ ] Upload your 162 MB promo from the iPhone; the TV switches to it; watch 3 loops for stutter
+- [ ] Upload a folder of songs into a playlist; "Play on TV" plays from it
+- [ ] Unplug the internet router for 2 minutes during a song change: music keeps going
 - [ ] Leave running for a full day: still playing at closing time, remote still shows "TV is on"
-- [ ] Unplug the internet for 2 minutes: TV shows "Connecting…", recovers on its own
 
 ## 13. Using the TV as a wireless speaker for my iPhone?
 

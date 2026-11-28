@@ -27,6 +27,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   if (!token) throw new Error('login failed: ' + loginRes.status);
   const ctl = (action, extra = {}) => fetch(BASE + '/api/control', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify({ action, ...extra }) });
   await ctl('liveStop'); await ctl('clearQueue'); await ctl('play'); await ctl('includeSamples', { value: true });
+  await fetch(BASE + '/api/playlist', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify({ action: 'play', id: null }) });
   await fetch(BASE + '/api/library/delete', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify({ id: 'music/Test Artist - Uploaded Song.mp3' }) });
   await ctl('next');
   const st0 = await (await fetch(BASE + '/api/remote/status', { headers: { authorization: 'Bearer ' + token } })).json();
@@ -53,7 +54,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   let t0 = await tvInfo();
   ok(!t0.audioPaused && /\/media\//.test(t0.audioSrc), 'TV plays music from the server: ' + t0.np);
   ok(t0.videoShown || t0.poster, 'TV shows promo (' + (t0.videoShown ? 'video' : 'image fallback; this headless Chromium has no H.264') + ')');
-  ok(/\/media\/samples\//.test(t0.audioSrc), 'sample media streams from the server storage');
+  ok(/\/media\/(samples|music)\//.test(t0.audioSrc), 'music streams from the server storage: ' + t0.audioSrc.replace(/^.*\/media\//, ''));
 
   // ---- Phone remote
   const phCtx = await browser.newContext({ ...devices['iPhone 13'] });

@@ -206,7 +206,7 @@
         video.setAttribute('data-url', want);
         video.src = want;          // the promo src changes only here and at a loop point (memory copy)
         safePlay(video);
-        loadPromoIntoMemory(want);
+        loadPromoIntoMemory(want, state.video.size || 0);
       } else if (video.paused) {
         safePlay(video);
       }
@@ -236,8 +236,13 @@
     promoMem = { url: '', blobUrl: '', loading: '', req: null };
   }
 
-  function loadPromoIntoMemory(url) {
+  function loadPromoIntoMemory(url, knownSize) {
     if (promoMem.url === url || promoMem.loading === url) return;
+    if (knownSize > PROMO_MEMORY_MAX) {
+      log('promo is ' + Math.round(knownSize / 1048576) + ' MB: streaming it (memory copy only up to ' + PROMO_MEMORY_MAX / 1048576 + ' MB)');
+      dropPromoMemory();
+      return;
+    }
     var old = promoMem.blobUrl;
     dropPromoMemory();
     if (old && old === videoSrcNow) { /* still on screen until the new promo takes over */ }
@@ -248,7 +253,8 @@
     req.open('GET', url, true);
     req.responseType = 'blob';
     req.onprogress = function (ev) {
-      if (ev.lengthComputable && ev.total > PROMO_MEMORY_MAX) {
+      // Abort as soon as it is clearly too big, whether or not the size was announced.
+      if ((ev.lengthComputable && ev.total > PROMO_MEMORY_MAX) || ev.loaded > PROMO_MEMORY_MAX) {
         log('promo is ' + Math.round(ev.total / 1048576) + ' MB: streaming it (memory copy only up to ' + PROMO_MEMORY_MAX / 1048576 + ' MB)');
         try { req.abort(); } catch (e) {}
       }
@@ -338,6 +344,7 @@
     var req = new XMLHttpRequest();
     req.open('GET', url, true);
     req.responseType = 'blob';
+    req.onprogress = function (ev) { if (ev.loaded > SONG_PRELOAD_MAX) { try { req.abort(); } catch (e) {} } };
     req.onload = function () {
       if (nextMem.loading !== url) return;
       nextMem.loading = '';
@@ -583,7 +590,7 @@
     if (videoUrl && !video.paused) {
       if (video.currentTime === lastVideoTime) videoStuck++; else videoStuck = 0;
       lastVideoTime = video.currentTime;
-      if (videoStuck >= 4) {
+      if (videoStuck >= 2) { // ~10 s frozen
         log('promo stalled -> reloading promo');
         var u = videoSrcNow || videoUrl; videoStuck = 0;
         video.src = u; safePlay(video); // videoUrl (the logical promo) is unchanged
