@@ -199,25 +199,61 @@ computer. The Host PC IP only matters while installing.
 
 ## 5. Home screen: only Mani Salon TV and YouTube
 
-On the 2017 Smart Hub, the home-screen bar (the "launcher") holds shortcuts. Apps you remove from
-the bar stay installed under **Apps**.
+On the 2017 Samsung Smart Hub, pressing **Home** shows a bar along the bottom of the screen (the
+"launcher"). The goal is to have **Mani Salon TV** and **YouTube** as the first two app tiles,
+side by side, with every other app tile removed. Removing a tile does not uninstall anything:
+the app stays available under **Apps**.
 
-**Put the two apps first:**
-1. Press **Home**, highlight **Mani Salon TV**, press **Down** (or hold **OK**) and choose **Move**.
-2. Move it to the first position and press **OK**. Do the same for **YouTube** in second place.
-   If YouTube isn't on the bar, open **Apps**, highlight YouTube, hold **OK** and choose
-   **Add to Home**.
+Use the TV remote that came with the TV (the 2017 "Smart Remote"). Its **round pad** moves
+around, the **centre** of the pad is **OK/Select**, and the **Home** button has a house icon.
 
-**Remove the rest:**
-1. Highlight a shortcut you don't want, press **Down** (or hold **OK**) and choose **Remove**.
-2. Repeat for each one. Apps you installed yourself can also be deleted completely from
-   **Apps → Settings (gear) → Delete**.
+### Step 1: put Mani Salon TV on the bar
 
-**What can't be removed:** the fixed system items on the 2017 bar (**Source**, **Apps**,
-**Settings**/menu and, depending on firmware, **Samsung TV Plus** or **Live TV**) are part of
-Smart Hub. Pre-installed apps can't be deleted, only removed from the bar. Some owners report a
-Live TV shortcut coming back after standby. If that happens, remove it again. The result is
-*Mani Salon TV* and *YouTube* first, followed only by Samsung's fixed system entries.
+After installing (section 4.2) the app may only be under **Apps**.
+
+1. Press **Home**, move to **Apps** (the four-squares tile), press **OK**.
+2. Find **Mani Salon TV** (your installed apps are listed in the app list or under **My Apps**,
+   depending on firmware).
+3. Highlight it, then **press and hold OK** (about 2 seconds). In the menu that appears choose
+   **Add to Home**. If you don't see a menu, press **Down** on the pad instead of holding OK.
+4. Do the same for **YouTube** if it isn't on the bar already.
+
+### Step 2: move them to the front, next to each other
+
+1. Press **Home**. Highlight the **Mani Salon TV** tile.
+2. Press **Down** on the pad (or hold **OK**) and choose **Move**.
+3. Press **Left** until the tile is the **first app** on the bar (immediately after Samsung's
+   fixed tiles), then press **OK** to drop it.
+4. Highlight **YouTube**, choose **Move** the same way, and drop it **directly to the right of
+   Mani Salon TV**.
+
+### Step 3: remove every other app tile
+
+1. Highlight a tile you don't want (for example Netflix, Prime Video, Samsung Health, e-Manual,
+   Gallery, Internet).
+2. Press **Down** (or hold **OK**) and choose **Remove**. Confirm if asked.
+3. Repeat until only **Mani Salon TV** and **YouTube** are left after the fixed tiles.
+
+Apps you installed from the store can also be fully deleted under **Apps → ⚙ Settings →
+highlight the app → Delete**. Pre-installed apps can only be removed from the bar, not deleted.
+
+### What will still be on the bar
+
+Samsung's own fixed tiles on the left can't be removed on a 2017 consumer TV. Depending on
+firmware they are **Settings** (gear), **Source**, **Search**, **Apps**, and sometimes
+**Live TV / TV Plus** or **Universal Guide**. They take no space in the middle of the screen.
+Some owners report that a **Live TV** tile comes back after the TV is unplugged; if that happens,
+just remove it again.
+
+**Result:** `⚙ Source Search Apps | Mani Salon TV | YouTube`. Staff press **Home**, the
+highlight starts near **Mani Salon TV**, press **OK**, and the promo and music start.
+
+### Optional: fewer pop-ups and ads on the home screen
+
+* **Settings → Support → Terms & Policy**: turn off **Interest-Based Advertisement** and
+  **Viewing Information Services**. This reduces "recommended" content on Samsung's screens.
+* **Settings → General → Smart Features**: turn on **Autorun Smart Hub** and **Autorun Last App**
+  (section 6).
 
 ---
 
@@ -251,17 +287,40 @@ highlighted and you press **OK**.
 
 ---
 
-## 7. Your logo as the app icon
+## 7. Your logo as the app icon and on the TV
 
-1. Save your logo as a PNG (a transparent background looks best; square or wide both work).
-2. Save it as `mani-salon-tv/tizen/logo.png` in this repository (on GitHub: open that folder,
-   **Add file → Upload files**).
-3. Run the deploy (section 2.2). It turns the logo into the 512×512 TV icon on the salon's plum
-   background and rebuilds the app. (Needs Python with Pillow: `pip install pillow`.)
-4. **Reinstall** the app on the TV (repeat 4.2 with the new `ManiSalonTV.wgt`). An app icon only
-   changes when the app is reinstalled.
+The app is already fully branded with a "Mani / SALON" wordmark (ivory serif over gold
+letter-spaced caps, on deep plum with a fine champagne ring). Adding your real logo replaces the
+wordmark everywhere:
 
-To change the background colour, edit `#2a1433` in `scripts/make-icon.py`.
+| Where | Size | Made from your logo |
+|---|---|---|
+| Samsung Smart Hub app icon | 512 × 512 | logo centred in the gold ring, soft shadow |
+| iPhone home-screen icon for the remote | 180 × 180 | same design |
+| TV splash screen (shown for a moment at start-up) | up to 900 px | your logo on the plum background |
+
+1. Export your logo as a **PNG with a transparent background**, at least 800 px wide. A wide
+   logo, a square logo and a round badge all work; empty margins are trimmed automatically.
+2. Save it as `mani-salon-tv/tizen/logo.png` (on GitHub: open that folder, **Add file → Upload
+   files**), or send it to me and I'll add it.
+3. Run `python3 scripts/make-brand.py`, then deploy (section 2.2).
+4. **Reinstall** the TV app (section 4.2). Smart Hub only refreshes an app icon on reinstall;
+   the splash screen and everything else update on their own.
+
+Colours and fonts are in `scripts/make-brand.py` (icons) and `public/tv.css` (TV screen). Fonts
+are Cormorant Garamond and Inter (both SIL Open Font License, bundled in the app, so the TV never
+needs the internet to draw them).
+
+### What the TV looks like
+
+* **Start-up:** a plum splash with the logo and three softly pulsing dots, for a second or two,
+  until the promo is on screen. It fades out; it never stays more than 25 seconds.
+* **Normal operation:** the promo video **fullscreen with nothing on top of it**.
+* **Song name:** when a song starts, a slim tag with the title, artist and a small gold
+  equaliser fades in at the bottom-left for about 9 seconds, then disappears. On the phone
+  (**TV & Uploads → Song name on TV**) choose **Off**, **Briefly** (default) or **Always**.
+* **No controls, no cursor, no clock.** Diagnostics appear only if someone presses **Up** on the
+  TV remote.
 
 ---
 
@@ -270,27 +329,38 @@ To change the background colour, edit `#2a1433` in `scripts/make-icon.py`.
 **Phone remote:** `…/remote/` (saved to your home screen)
 
 * **Now playing:** previous / play-pause / next, volume, and up next.
-* **Songs:** search by title or artist. **+ Request** adds to the queue and **▶** plays now.
-* **Requests:** the queue. Reorder (↑), remove (✕) or clear it. When it's empty the TV shuffles
-  your library and avoids recent repeats.
+* **Songs:** search by title or artist. **+ Request** adds to the queue; **⋯** opens
+  *Play now*, *Play next*, *Add to playlist* and *Remove from playlist*.
+* **Playlists** (the chips at the top of the Songs tab): **+ New playlist**, tap a playlist to see
+  its songs and total length, **Play on TV** to make the TV play only that playlist (shuffled or
+  in order), **⋯** to rename or delete it. "All songs" plays everything. Deleting a playlist never
+  deletes songs.
+* **Requests:** the queue. Reorder (↑), remove (✕) or clear it. Requests always play first, then
+  the TV goes back to the current playlist.
 * **Radio / live stream** (top of the Requests tab): play an internet radio station or any
   direct audio stream through the TV. The playlist pauses by itself and resumes when you tap
   **Stop** or the stream drops. Save stations you use often. See section 13 for why this is the
   closest thing to "phone → TV speaker" this TV can do.
 * **TV & Uploads:**
-  * Upload songs, promo videos and still images straight from your iPhone. Uploading a new
-    promo video makes it the TV's promo automatically (the TV switches within a few seconds).
-    Uploading a file with the same name replaces it, and the TV switches to the new version.
-  * **Large videos (up to 500 MB)** are sent in 8 MB parts with a percentage, time left, and
-    automatic retry if Wi-Fi drops. The screen is kept awake while uploading. If the page is
-    closed or Safari reloads, pick the same file again and it **resumes** where it stopped.
-    Files are stored exactly as uploaded: no re-encoding, original resolution and quality.
-  * A storage meter shows how much of the free 5 GB is used. An upload that wouldn't fit is
-    refused before it starts.
-  * Choose the promo video, or a still image instead of video.
-  * Show or hide the song name on the TV, turn shuffle on or off, and hide the sample songs.
-  * Restart the current song, or reload the TV app remotely.
-  * Compatibility card and the TV's last check-in time.
+  * **Upload** songs, promo videos and still images straight from your iPhone. Pick **hundreds of
+    songs at once** and choose a playlist to put them in. Two songs upload at a time; a big video
+    uploads on its own.
+  * Every file is sent in 8 MB parts with an overall **percentage and time left**, a per-file
+    list, and **automatic retries** when Wi-Fi drops (it waits for the connection to come back).
+    The screen is kept awake while uploading. If Safari is closed or reloaded, pick the same files
+    again: finished files are skipped and a half-sent file **resumes** where it stopped. Failed
+    files get a **Retry failed** button.
+  * Files are stored **exactly as uploaded**: no re-encoding, original resolution and quality.
+    Songs and videos can be **up to 1 GB each** (long DJ mixes included).
+  * Uploading a new promo video makes it the TV's promo automatically. A file with the same name
+    replaces the old one, and the TV switches to the new version.
+  * **Storage card:** free space left (out of 4.6 GB kept usable on the free plan), how many more
+    hours of music fit, and any unfinished uploads (removed automatically after 24 hours, or tap
+    **Discard**). An upload that wouldn't fit is refused before it starts.
+  * Choose the promo video, or a still image instead of video; song name Off / Briefly / Always;
+    shuffle; hide the sample songs; restart the song or reload the TV app remotely.
+  * **TV compatibility check:** what the TV itself reports (installed app, Tizen version, model,
+    promo looping from memory, next song preloaded, video + music together).
 
 **On the TV remote** (inside the app): **OK** starts music if the TV ever asks, **Up** toggles
 diagnostics, **Return** is ignored so a stray press can't stop the music, and **Home** leaves
@@ -298,7 +368,24 @@ the app as usual.
 
 The TV app downloads its newest player code from your Cloudflare site each time it starts, so
 bug fixes and improvements reach the TV **without reinstalling**. If the internet is down when the
-TV starts, the copy built into the app runs and shows "Connecting…" until the internet is back.
+TV starts, the copy built into the app runs and the splash shows "Connecting…" until it's back.
+
+### Weak or patchy internet
+
+The TV is built to keep the salon sounding normal when the connection is poor:
+
+* **Next song preloaded:** while a song plays, the TV downloads the next one (up to 40 MB) into
+  memory, so a song change needs no internet at all.
+* **Song ends while offline:** the TV plays the preloaded next song anyway (the same one the
+  server would pick), or replays the current song if nothing was preloaded, and tells the server
+  once the connection is back. Music doesn't stop.
+* **Promo in memory:** if the promo video is **100 MB or smaller**, the TV keeps a copy in memory
+  after the first loop and loops from that, using **no internet and no data** afterwards. Larger
+  promos stream on every loop (see section 9).
+* **Tiny check-ins:** the TV asks "anything new?" every 3 seconds; when nothing changed the answer
+  is a few bytes.
+* Media files have permanent cache headers, so the TV doesn't download the same file twice when
+  it can avoid it.
 
 ---
 
@@ -307,7 +394,7 @@ TV starts, the copy built into the app runs and shows "Connecting…" until the 
 **Music:** MP3 (128–320 kbps) or M4A/AAC, up to 100 MB each. Name files `Artist - Title.mp3` and
 the remote shows the artist and title separately for search.
 
-**Promo video:** MP4, **up to 500 MB**, uploaded and played in its original quality. The
+**Promo video:** MP4, **up to 1 GB**, uploaded and played in its original quality. The
 UN40MU6290 decodes H.264 and HEVC up to 4K. The video plays **muted**, since the music provides
 the sound. When you pick a video, the remote shows its resolution, length and average bitrate.
 
@@ -315,8 +402,9 @@ Two things to know about big promo files:
 
 * **Wi-Fi:** above about 25 Mbps average bitrate the remote warns that the TV may stutter on
   Wi-Fi. A wired Ethernet cable to the TV removes that risk.
-* **Internet data:** a large file may be streamed again on each loop if the TV can't keep it all
-  in memory. Cloudflare doesn't charge for this, but it counts against your **salon internet
+* **Under 100 MB is best:** the TV then keeps the promo in memory and loops it with no internet
+  and no data use (section 8, "Weak or patchy internet").
+* **Internet data:** a promo over 100 MB is streamed again on each loop. Cloudflare doesn't charge for this, but it counts against your **salon internet
   plan** if that has a data cap: a 162 MB, 2-minute loop is about 10.8 Mbps, roughly 4.9 GB per
   hour if fully re-streamed. With an unlimited plan this doesn't matter.
 
@@ -345,7 +433,7 @@ free plan. With the TV on 12 hours a day:
 | 100,000 Durable Object requests / day | same ~18,000 / day |
 | 5 GB Durable Object (SQLite) storage | e.g. a 162 MB promo + 500 songs at ~4 MB = ~2.2 GB. The app keeps 0.4 GB spare and refuses uploads beyond 4.6 GB |
 | 5,000,000 SQLite rows read / day | worst case ~60,000 / day: a 162 MB promo is 162 rows, re-streamed each loop for 12 h |
-| 100,000 SQLite rows written / day | ~300 on a normal day; a 500 MB upload writes ~1,000 |
+| 100,000 SQLite rows written / day | ~300 on a normal day; uploading 1 GB writes ~1,050 (so even 4 GB in one day is ~4,200) |
 | 13,000 GB‑s DO compute / day | at most ~11,060: one Durable Object can't run more than 24 h × 128 MB a day |
 | 100 MB per request (upload limit) | each upload part is 8 MB |
 
@@ -452,8 +540,12 @@ mani-salon-tv/
 ├── tizen/                 Samsung TV app: config.xml, loader.js, icon.png (+ your logo.png)
 ├── scripts/deploy.sh         One-command deploy (see section 2.2)
 ├── scripts/build-tizen.mjs   Builds ManiSalonTV.wgt (no dependencies)
-├── scripts/make-icon.py      logo.png → 512×512 icon.png
+├── scripts/make-brand.py     logo.png → TV icon, iPhone icon, splash logo (or the wordmark)
+├── scripts/brand-fonts/      fonts used to draw the icons
 ├── scripts/e2e.cjs           End-to-end test (simulated TV + iPhone)
+├── scripts/e2e-upload.cjs    Large-file upload test (drops, resume, sha256, TV loop)
+├── scripts/e2e-bulk.cjs      Bulk upload test (hundreds of songs into a playlist)
+├── scripts/soak.cjs          Long playback on a throttled, repeatedly-cut connection
 ├── docs/AUDIO-OPTIONS.md     Why "phone → TV speaker" can't work here, and what was built instead
 └── wrangler.toml          Cloudflare config (Worker name, Durable Object)
 ```

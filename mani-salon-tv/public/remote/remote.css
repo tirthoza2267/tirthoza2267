@@ -122,3 +122,32 @@ input[type=file] { width: 100%; margin-top: 8px; }
 .upload-pct { font-weight: 800; font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
 .upload-progress.storage { height: 6px; margin-top: 0; }
 #storage-bar { height: 100%; width: 0; background: var(--accent); }
+
+/* playlists */
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: 0 0 auto; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 14px; font-weight: 600;
+  padding: 7px 12px; border-radius: 999px; white-space: nowrap; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.chip.playing::after { content: ' \266B'; }
+.chip.add { border-style: dashed; color: var(--muted); }
+.pl-bar { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.pl-info { flex: 1; min-width: 0; }
+.pl-name { font-weight: 800; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .more { width: 40px; padding-left: 0; padding-right: 0; }
+/* bottom sheet */
+.sheet { position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+.sheet-panel { background: var(--card); width: 100%; max-width: 560px; border-radius: 18px 18px 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+  max-height: 80vh; overflow-y: auto; }
+.sheet-title { font-weight: 800; font-size: 18px; overflow-wrap: anywhere; }
+.sheet-body { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 4px; }
+.sheet-body .btn { text-align: left; }
+.sheet-body input { font: inherit; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.sheet-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-top: 6px; }
+/* bulk upload */
+.upload-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 14px; }
+.upload-summary span { flex: 1; }
+.upload-list { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); margin-top: 8px; }
+.upload-list .a.err { color: var(--bad); }
+.upload-list .a.ok { color: var(--ok); }
+.storage-text { font-weight: 700; margin: 8px 0 2px; }

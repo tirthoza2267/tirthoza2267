@@ -6,6 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Salon Remote">
 <meta name="theme-color" content="#2a1433">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="icon" href="/brand/apple-touch-icon.png">
 <title>Mani Salon Remote</title>
 <link rel="stylesheet" href="/remote/remote.css">
 </head>
@@ -58,9 +60,16 @@
     </nav>
 
     <section id="tab-library" class="tabpane">
+      <div class="chips" id="playlist-chips" role="tablist" aria-label="Playlists"></div>
+      <div class="pl-bar">
+        <div class="pl-info"><div id="pl-name" class="pl-name">All songs</div><div id="pl-meta" class="muted small-text"></div></div>
+        <button id="pl-play" class="btn small primary" type="button">Play on TV</button>
+        <button id="pl-menu" class="btn small ghost" type="button" aria-label="Playlist options">&#8943;</button>
+      </div>
       <input id="search" class="search" type="search" placeholder="Search songs or artists" autocomplete="off">
       <ul id="library-list" class="list"></ul>
       <p id="library-empty" class="muted center" hidden>No songs found.</p>
+      <p id="library-more" class="muted center small-text" hidden></p>
     </section>
 
     <section id="tab-queue" class="tabpane" hidden>
@@ -103,7 +112,14 @@
         </div>
         <label class="row"><span>Promo video</span><select id="video-select"></select></label>
         <label class="row"><span>Still image</span><select id="image-select"></select></label>
-        <label class="row switch"><span>Show song name on TV</span><input id="opt-np" type="checkbox"></label>
+        <div class="row">
+          <span>Song name on TV</span>
+          <div class="seg">
+            <button class="seg-btn" data-np="off">Off</button>
+            <button class="seg-btn" data-np="brief">Briefly</button>
+            <button class="seg-btn" data-np="always">Always</button>
+          </div>
+        </div>
         <label class="row switch"><span>Shuffle library</span><input id="opt-shuffle" type="checkbox"></label>
         <label class="row switch"><span>Include sample songs</span><input id="opt-samples" type="checkbox"></label>
         <div class="row buttons">
@@ -125,6 +141,7 @@
             <option value="image">Still image (JPG / PNG)</option>
           </select>
         </label>
+        <label class="row" id="upload-pl-row"><span>Add to playlist</span><select id="upload-playlist"></select></label>
         <input id="upload-files" type="file" multiple accept="audio/mpeg,audio/mp4,audio/aac,.mp3,.m4a,.aac">
         <div class="upload-row">
           <div id="upload-progress" class="upload-progress" hidden><div id="upload-bar"></div></div>
@@ -132,12 +149,24 @@
         </div>
         <p id="upload-status" class="muted small-text" aria-live="polite"></p>
         <p id="upload-note" class="muted small-text" hidden></p>
+        <div id="upload-summary" class="upload-summary" hidden>
+          <span id="upload-counts"></span>
+          <button id="upload-retry" class="btn small" type="button" hidden>Retry failed</button>
+          <button id="upload-stop" class="btn small ghost" type="button" hidden>Stop after this file</button>
+        </div>
+        <ul id="upload-list" class="list compact upload-list" hidden></ul>
       </div>
 
       <div class="card">
-        <h2>Uploaded files</h2>
+        <h2>Storage</h2>
         <div class="upload-progress storage"><div id="storage-bar"></div></div>
-        <p id="storage-text" class="muted small-text"></p>
+        <p id="storage-text" class="storage-text"></p>
+        <p id="storage-detail" class="muted small-text"></p>
+        <div id="pending-row" class="row" hidden>
+          <span id="pending-text" class="muted small-text"></span>
+          <button id="pending-discard" class="btn small ghost" type="button">Discard</button>
+        </div>
+        <h2 class="section-title">Uploaded files</h2>
         <ul id="files-list" class="list compact"></ul>
       </div>
 
@@ -157,6 +186,15 @@
 
     <div id="toast" class="toast" hidden></div>
   </main>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div id="sheet-title" class="sheet-title"></div>
+      <div id="sheet-sub" class="muted small-text"></div>
+      <div id="sheet-body" class="sheet-body"></div>
+      <button class="btn ghost wide" data-sheet-close type="button">Close</button>
+    </div>
+  </div>
 
   <script src="/remote/remote.js"></script>
 </body>

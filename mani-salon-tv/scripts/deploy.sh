@@ -47,7 +47,7 @@ upload image public/samples/slide1.jpg
 
 echo "== Building the Samsung TV app"
 if [ -f tizen/logo.png ] && python3 -c 'import PIL' 2>/dev/null; then
-  python3 scripts/make-icon.py tizen/logo.png tizen/icon.png
+  python3 scripts/make-brand.py
 fi
 mkdir -p public/download
 node scripts/build-tizen.mjs --server "$URL" --out public/download/ManiSalonTV.wgt

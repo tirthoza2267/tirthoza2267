@@ -28,9 +28,11 @@ function walk(dir) {
     }
     const ext = name.slice(name.lastIndexOf('.'));
     const rel = '/' + relative(pub, p).split('\\').join('/');
-    if (ext === '.wgt') { // the TV app package: small binary, embedded base64 (decoded on request)
+    const BINARY = { '.wgt': 'application/octet-stream', '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg' };
+    if (BINARY[ext]) { // small binaries (TV app package, fonts, icons): embedded base64, decoded on request
       const raw = readFileSync(p);
-      files[rel] = { type: 'application/octet-stream', base64: raw.toString('base64'), etag: '"' + createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"' };
+      if (raw.length > 2 * 1048576) throw new Error(p + ' is too large to embed (keep brand images under 2 MB)');
+      files[rel] = { type: BINARY[ext], base64: raw.toString('base64'), etag: '"' + createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"', download: ext === '.wgt' };
       continue;
     }
     if (!TYPES[ext]) throw new Error('Cannot embed binary file ' + p + ' (upload media through the app instead)');

@@ -40,13 +40,13 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   tv.on('pageerror', (e) => tvErrors.push(e.message));
   await tv.addInitScript(() => {
     window.__videoLoads = 0;
-    document.addEventListener('loadstart', (e) => { if (e.target.id === 'promo') window.__videoLoads++; }, true);
+    document.addEventListener('loadstart', (e) => { if (e.target.id === 'promo' && !String(e.target.currentSrc || e.target.src).startsWith('blob:')) window.__videoLoads++; }, true);
   });
   await tv.goto(BASE + '/?debug=1');
   await tv.waitForFunction(() => !document.getElementById('music').paused && document.getElementById('music').currentTime > 0.5, null, { timeout: 15000 });
   const tvInfo = () => tv.evaluate(() => {
     const a = document.getElementById('music'), v = document.getElementById('promo');
-    return { audioSrc: a.src, audioPaused: a.paused, vol: a.volume, videoSrc: v.getAttribute('src'), videoLoads: window.__videoLoads,
+    return { audioSrc: a.getAttribute('data-url') || a.src, audioPaused: a.paused, vol: a.volume, videoSrc: v.getAttribute('data-url'), videoLoads: window.__videoLoads,
       videoShown: v.style.display !== 'none', poster: document.getElementById('poster').style.display !== 'none',
       np: document.getElementById('np-title').textContent };
   });
@@ -73,7 +73,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   // Next song: audio must change, promo video must not reload
   const before = await tvInfo();
   await ph.click('[data-action=next]');
-  await tv.waitForFunction((src) => document.getElementById('music').src !== src && !document.getElementById('music').paused, before.audioSrc, { timeout: 10000 });
+  await tv.waitForFunction((src) => (document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src) !== src && !document.getElementById('music').paused, before.audioSrc, { timeout: 10000 });
   const after = await tvInfo();
   ok(after.audioSrc !== before.audioSrc, 'Next: TV switched song to ' + after.np);
   ok(after.videoSrc === before.videoSrc && after.videoLoads === before.videoLoads, `Next: promo element untouched (src same, loads ${before.videoLoads}->${after.videoLoads})`);
@@ -110,15 +110,15 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   // Skip -> queued request plays, streamed from R2 with Range support
   const vLoads = (await tvInfo()).videoLoads;
   await ph.click('[data-action=next]');
-  await tv.waitForFunction(() => /\/media\/music\//.test(document.getElementById('music').src) && document.getElementById('music').currentTime > 0.5, null, { timeout: 12000 });
+  await tv.waitForFunction(() => /\/media\/music\//.test((document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src)) && document.getElementById('music').currentTime > 0.5, null, { timeout: 12000 });
   const t2 = await tvInfo();
   ok(true, 'requested song plays on TV from storage: ' + decodeURIComponent(t2.audioSrc.replace(BASE, '')));
   ok(t2.videoLoads === vLoads, 'promo still untouched after request');
 
   // Song end -> auto advance (seek near the end)
-  const n1 = await tv.evaluate(() => document.getElementById('music').src);
+  const n1 = await tv.evaluate(() => (document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src));
   await tv.evaluate(() => { const a = document.getElementById('music'); a.currentTime = a.duration - 1; });
-  await tv.waitForFunction((s) => document.getElementById('music').src !== s, n1, { timeout: 12000 });
+  await tv.waitForFunction((s) => (document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src) !== s, n1, { timeout: 12000 });
   ok(true, 'song end auto-advances to: ' + (await tvInfo()).np);
 
   // Live stream: playlist pauses, stream plays, stop -> playlist resumes; bad stream -> auto-resume
@@ -131,7 +131,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await ph.waitForFunction((u) => [...document.querySelectorAll('#stations li')].some((li) => li.querySelector('.a').textContent === u), liveUrl);
   await ph.$$eval('#stations li', (lis, u) => lis.find((li) => li.querySelector('.a').textContent === u).querySelector('[data-live]').click(), liveUrl);
   try {
-    await tv.waitForFunction((u) => document.getElementById('music').src === u && document.getElementById('music').currentTime > 0.3, liveUrl, { timeout: 20000 });
+    await tv.waitForFunction((u) => (document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src) === u && document.getElementById('music').currentTime > 0.3, liveUrl, { timeout: 20000 });
   } catch (e) {
     console.log('DEBUG tv:', await tv.evaluate(() => document.getElementById('debug').textContent.split('\n').slice(-6).join(' | ')));
     console.log('DEBUG phone toast:', await ph.textContent('#toast'), 'live-now hidden:', await ph.$eval('#live-now', (d) => d.hidden));
@@ -143,7 +143,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok(true, 'remote shows "Playing on the TV" for the stream');
   const vl2 = (await tvInfo()).videoLoads;
   await ph.click('[data-action=liveStop]');
-  await tv.waitForFunction((u) => document.getElementById('music').src !== u && !document.getElementById('music').paused && document.getElementById('music').currentTime > 0.3, liveUrl, { timeout: 12000 });
+  await tv.waitForFunction((u) => (document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src) !== u && !document.getElementById('music').paused && document.getElementById('music').currentTime > 0.3, liveUrl, { timeout: 12000 });
   ok(true, 'stop -> playlist resumed: ' + (await tvInfo()).np);
   ok((await tvInfo()).videoLoads === vl2, 'promo untouched across live stream start/stop');
   // Broken stream -> TV reports failure -> playlist resumes automatically
@@ -151,7 +151,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await ph.fill('#live-name', 'Broken');
   await ph.fill('#live-url', BASE + '/media/samples/does-not-exist.mp3');
   await ph.click('#live-play');
-  await tv.waitForFunction(() => /\/media\/(music|samples)\/(track|Test)/.test(document.getElementById('music').src) && !document.getElementById('music').paused, null, { timeout: 15000 });
+  await tv.waitForFunction(() => /\/media\/(music|samples)\/(track|Test)/.test((document.getElementById('music').getAttribute('data-url') || document.getElementById('music').src)) && !document.getElementById('music').paused, null, { timeout: 15000 });
   await ph.waitForFunction(() => !document.getElementById('live-error').hidden, null, { timeout: 8000 });
   ok(true, 'broken stream -> playlist resumed automatically; remote shows: ' + (await ph.textContent('#live-error')).trim());
 
@@ -161,7 +161,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
     x.send(JSON.stringify({ n: 1, position: 3, duration: 40, bothPlayingSec: 45, autoplayWorked: true, platform: { mode: 'browser' }, engine: navigator.userAgent }));
   }));
   await ph.click('[data-tab=settings]');
-  await ph.waitForFunction(() => document.querySelectorAll('#compat-list li').length >= 5, null, { timeout: 8000 });
+  await ph.waitForFunction(() => document.querySelectorAll('#compat-list li').length >= 7, null, { timeout: 8000 });
   ok(true, 'compatibility card filled: ' + (await ph.$$eval('#compat-list .t', (e) => e.length)) + ' rows');
 
   // Range request check

@@ -58,6 +58,16 @@
   var lastVideoTime = -1, videoStuck = 0;
   var lastAudioTime = -1, audioStuck = 0;
   var intendedVideoPause = false;
+
+  // ---- weak-connection helpers (all in memory; nothing is written to the TV)
+  var SONG_PRELOAD_MAX = 40 * 1048576;   // preload the next song if it is up to 40 MB
+  var PROMO_MEMORY_MAX = 100 * 1048576;  // keep the promo in memory if it is up to 100 MB
+  var nextMem = { url: '', blobUrl: '', loading: '' }; // next song, fully downloaded
+  var playingBlob = '';                  // blob URL the <audio> is playing (revoked when replaced)
+  var localAhead = null;                 // { fromN, url } song played without the server (offline)
+  var pendingEndN = 0, pendingEndTimer = null;
+  var promoMem = { url: '', blobUrl: '', loading: '', req: null }; // promo kept in memory
+  var videoSrcNow = '';                  // what the <video> element actually plays (URL or blob:)
   var bothPlayingSec = 0;    // seconds the promo video and music have played at the same time
   var platform = detectPlatform();
   var msgBox = document.getElementById('msg');
@@ -71,6 +81,19 @@
     try { p.firmware = window.webapis.productinfo.getFirmware(); } catch (e) {}
     return p;
   }
+
+  // ---- splash: shown until the promo (or still image) is actually on screen
+  var splash = document.getElementById('splash');
+  var splashStatus = document.getElementById('splash-status');
+  var splashGone = false;
+  function hideSplash(why) {
+    if (splashGone || !splash) return;
+    splashGone = true;
+    splash.className = 'splash hide';
+    setTimeout(function () { splash.style.display = 'none'; }, 1300);
+    log('splash hidden: ' + why);
+  }
+  function splashText(t) { if (splashStatus && !splashGone) splashStatus.textContent = t || ''; }
 
   function showMsg(text) {
     if (!msgBox) return;
@@ -137,6 +160,7 @@
   function showStart() {
     if (needsStart) return;
     needsStart = true;
+    hideSplash('needs OK');
     startBox.style.display = '';
     log('autoplay with sound blocked: waiting for OK');
   }
@@ -178,8 +202,11 @@
       if (want !== videoUrl) {
         videoUrl = want;
         lastVideoTime = -1; videoStuck = 0;
-        video.src = want;          // only place the promo src is ever set
+        videoSrcNow = want;
+        video.setAttribute('data-url', want);
+        video.src = want;          // the promo src changes only here and at a loop point (memory copy)
         safePlay(video);
+        loadPromoIntoMemory(want);
       } else if (video.paused) {
         safePlay(video);
       }
@@ -195,9 +222,65 @@
         try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
         intendedVideoPause = false;
         videoUrl = '';
+        videoSrcNow = '';
+        dropPromoMemory();
       }
     }
   }
+
+  // Weak connections: download the promo once into memory (if small enough) and switch the
+  // <video> to that copy at the next loop point, so looping needs no network and no data.
+  function dropPromoMemory() {
+    if (promoMem.req) { try { promoMem.req.abort(); } catch (e) {} }
+    if (promoMem.blobUrl && promoMem.blobUrl !== videoSrcNow) { try { URL.revokeObjectURL(promoMem.blobUrl); } catch (e) {} }
+    promoMem = { url: '', blobUrl: '', loading: '', req: null };
+  }
+
+  function loadPromoIntoMemory(url) {
+    if (promoMem.url === url || promoMem.loading === url) return;
+    var old = promoMem.blobUrl;
+    dropPromoMemory();
+    if (old && old === videoSrcNow) { /* still on screen until the new promo takes over */ }
+    if (!window.Blob || !window.URL || !URL.createObjectURL) return;
+    var req = new XMLHttpRequest();
+    promoMem.loading = url;
+    promoMem.req = req;
+    req.open('GET', url, true);
+    req.responseType = 'blob';
+    req.onprogress = function (ev) {
+      if (ev.lengthComputable && ev.total > PROMO_MEMORY_MAX) {
+        log('promo is ' + Math.round(ev.total / 1048576) + ' MB: streaming it (memory copy only up to ' + PROMO_MEMORY_MAX / 1048576 + ' MB)');
+        try { req.abort(); } catch (e) {}
+      }
+    };
+    req.onload = function () {
+      promoMem.req = null;
+      promoMem.loading = '';
+      if (req.status !== 200 || !req.response || videoUrl !== url) return;
+      promoMem.url = url;
+      promoMem.blobUrl = URL.createObjectURL(req.response);
+      log('promo kept in memory (' + Math.round(req.response.size / 1048576) + ' MB): loops need no network');
+    };
+    req.onerror = req.onabort = function () { promoMem.req = null; promoMem.loading = ''; };
+    req.send();
+  }
+
+  // At the moment the promo wraps to the start, switch to the memory copy (seamless enough that
+  // it looks like the normal loop point).
+  var lastPromoT = 0;
+  video.addEventListener('timeupdate', function () {
+    var t = video.currentTime;
+    var wrapped = t < 0.6 && lastPromoT > 1.5;
+    lastPromoT = t;
+    if (wrapped && promoMem.blobUrl && promoMem.url === videoUrl && videoSrcNow !== promoMem.blobUrl) {
+      intendedVideoPause = true;
+      videoSrcNow = promoMem.blobUrl;
+      video.src = promoMem.blobUrl;
+      safePlay(video);
+      intendedVideoPause = false;
+      lastPromoT = 0;
+    }
+  });
 
   // Some TV engines ignore `loop`; restart manually so the promo loops indefinitely.
   video.addEventListener('ended', function () {
@@ -216,7 +299,8 @@
     if (intendedVideoPause || !videoUrl) return;
     setTimeout(function () { if (videoUrl && video.paused) safePlay(video); }, 300);
   });
-  video.addEventListener('playing', function () { videoFailedAt = 0; });
+  video.addEventListener('playing', function () { videoFailedAt = 0; hideSplash('promo playing'); });
+  poster.addEventListener('load', function () { if (poster.style.display !== 'none') hideSplash('still image shown'); });
 
   // ------------------------------------------------------------------ music layer
 
@@ -227,6 +311,7 @@
     loadedN = 0;
     liveStartedAt = Date.now();
     lastAudioTime = -1; audioStuck = 0;
+    audio.setAttribute('data-url', live.url);
     audio.src = live.url;
     if (state && typeof state.volume === 'number') audio.volume = state.volume;
     safePlay(audio, showStart);
@@ -242,11 +327,46 @@
     xhr('POST', '/api/tv/live-failed', { n: n, reason: reason }, function (err, data) { if (!err) apply(data); });
   }
 
+  // Download the next song into memory while this one plays, so the change to it needs no network.
+  function preloadNext(next) {
+    if (!next || !window.Blob || !URL.createObjectURL) return;
+    var url = abs(next.url);
+    if (nextMem.url === url || nextMem.loading === url) return;
+    if (next.size && next.size > SONG_PRELOAD_MAX) return;
+    if (nextMem.blobUrl) { try { URL.revokeObjectURL(nextMem.blobUrl); } catch (e) {} }
+    nextMem = { url: '', blobUrl: '', loading: url };
+    var req = new XMLHttpRequest();
+    req.open('GET', url, true);
+    req.responseType = 'blob';
+    req.onload = function () {
+      if (nextMem.loading !== url) return;
+      nextMem.loading = '';
+      if (req.status === 200 && req.response) { nextMem.url = url; nextMem.blobUrl = URL.createObjectURL(req.response); }
+    };
+    req.onerror = function () { if (nextMem.loading === url) nextMem.loading = ''; };
+    req.send();
+  }
+
+  // Use the in-memory copy of a song if we have it; free the copy of the previous song.
+  function srcFor(url) {
+    var u = abs(url);
+    var src = u;
+    if (nextMem.url === u && nextMem.blobUrl) {
+      src = nextMem.blobUrl;
+      nextMem = { url: '', blobUrl: '', loading: '' };
+    }
+    if (playingBlob && playingBlob !== src) { try { URL.revokeObjectURL(playingBlob); } catch (e) {} }
+    playingBlob = src.indexOf('blob:') === 0 ? src : '';
+    return src;
+  }
+
   function loadTrack(cur) {
     loadedN = cur.n;
     liveN = 0;
+    localAhead = null;
     lastAudioTime = -1; audioStuck = 0;
-    audio.src = abs(cur.url);
+    audio.setAttribute('data-url', abs(cur.url));
+    audio.src = srcFor(cur.url);
     if (state && typeof state.volume === 'number') audio.volume = state.volume;
     if (state && state.playing) {
       safePlay(audio, showStart);
@@ -259,14 +379,35 @@
     log('loaded track n=' + cur.n + ' ' + cur.title);
   }
 
+  // Song tag. Mode from the phone: 'brief' (default: ~9 s when a song starts), 'always' or 'off'.
+  var npShownFor = '', npHideTimer = null;
+  var eqBox = npBox.getElementsByTagName('div')[0];
+  function npMode() {
+    if (!state) return 'brief';
+    if (state.npMode === 'off' || state.npMode === 'always' || state.npMode === 'brief') return state.npMode;
+    return state.showNowPlaying === false ? 'off' : 'brief';
+  }
   function updateNowPlaying() {
-    var cur = state && (liveN && state.live ? { title: state.live.title, artist: 'Live' } : state.current);
-    if (!cur || !state.showNowPlaying) { npBox.style.display = 'none'; return; }
+    var cur = state && (liveN && state.live ? { title: state.live.title, artist: 'Live radio', key: 'live' + liveN } : state.current);
+    var mode = npMode();
+    if (!cur || mode === 'off') { npBox.className = 'np'; npShownFor = ''; return; }
+    var key = cur.key || ('n' + cur.n);
     npTitle.textContent = cur.title || '';
     npArtist.textContent = cur.artist || '';
     npArtist.style.display = cur.artist ? '' : 'none';
-    npBox.style.display = '';
+    if (eqBox) eqBox.className = audio.paused ? 'eq paused' : 'eq';
+    if (mode === 'always') { npBox.className = 'np show'; npShownFor = key; return; }
+    if (npShownFor !== key && splashGone) {
+      npShownFor = key;
+      npBox.className = 'np show';
+      clearTimeout(npHideTimer);
+      npHideTimer = setTimeout(function () { npBox.className = 'np'; }, 9000);
+    } else if (npShownFor !== key) {
+      // song started while the splash was still up: show it once the splash is gone
+      setTimeout(updateNowPlaying, 1500);
+    }
   }
+  audio.addEventListener('pause', function () { if (eqBox) eqBox.className = 'eq paused'; });
 
   function reportEnded(reason) {
     if (reportingEnd || !loadedN) return;
@@ -278,8 +419,43 @@
     var longUp = Date.now() - bootAt > 20 * 3600 * 1000;
     xhr('POST', '/api/tv/ended', { n: n }, function (err, data) {
       reportingEnd = false;
-      if (err) { log('ended report failed: ' + err.message); return; }
+      if (err) { log('ended report failed: ' + err.message); continueOffline(n); return; }
       if (longUp && autoplayWorked && hour >= 2 && hour < 5) { location.reload(); return; }
+      apply(data);
+    });
+  }
+
+  // The internet dropped at a song change: keep the music going without the server. Play the
+  // preloaded next song (the server will choose exactly that one), else replay the current one,
+  // and keep telling the server the song ended until it hears us.
+  function continueOffline(n) {
+    if (localAhead && localAhead.fromN === n && !audio.paused) return;
+    var next = state && state.next;
+    var nextUrl = next ? abs(next.url) : '';
+    if (nextUrl && nextMem.url === nextUrl && nextMem.blobUrl) {
+      localAhead = { fromN: n, url: nextUrl };
+      audio.setAttribute('data-url', nextUrl);
+      audio.src = srcFor(next.url);
+      log('offline: playing the preloaded next song');
+    } else {
+      localAhead = { fromN: n, url: '' };
+      try { audio.currentTime = 0; } catch (e) {}
+      log('offline: replaying the current song');
+    }
+    lastAudioTime = -1; audioStuck = 0;
+    if (state && state.playing) safePlay(audio, showStart);
+    pendingEndN = n;
+    clearTimeout(pendingEndTimer);
+    pendingEndTimer = setTimeout(retryPendingEnd, 10000);
+  }
+
+  function retryPendingEnd() {
+    pendingEndTimer = null;
+    if (!pendingEndN) return;
+    xhr('POST', '/api/tv/ended', { n: pendingEndN }, function (err, data) {
+      if (err) { pendingEndTimer = setTimeout(retryPendingEnd, 15000); return; }
+      pendingEndN = 0;
+      log('back online: song change reported');
       apply(data);
     });
   }
@@ -287,9 +463,13 @@
   audio.addEventListener('ended', function () {
     trackErrors = 0;
     if (liveN) { liveFailed('stream ended'); return; }
+    if (localAhead) { continueOffline(localAhead.fromN); return; } // still offline: keep going
     reportEnded('ended');
   });
   audio.addEventListener('playing', function () {
+    if (eqBox) eqBox.className = 'eq';
+    // If the promo can't show (no video, failed), don't keep the splash up once music plays.
+    if (!videoUrl || videoFailedAt) setTimeout(function () { if (!videoUrl || videoFailedAt) hideSplash('music playing'); }, 4000);
     autoplayWorked = true;
     trackErrors = 0;
     if (needsStart) { needsStart = false; startBox.style.display = 'none'; }
@@ -299,6 +479,16 @@
     if (liveN) { liveFailed('error code ' + (audio.error ? audio.error.code : '?')); return; }
     trackErrors++;
     log('audio error code ' + (audio.error ? audio.error.code : '?') + ' (' + trackErrors + ' in a row)');
+    // Offline (the server can't be reached either): don't skip through the playlist, retry this song.
+    if (pollFailures > 0) {
+      var n0 = loadedN;
+      setTimeout(function () {
+        if (loadedN !== n0 || liveN) return;
+        var cur = state && state.current;
+        if (cur && cur.n === n0) { audio.src = abs(cur.url); safePlay(audio, showStart); }
+      }, 15000);
+      return;
+    }
     // Skip the bad track; back off if everything is failing (e.g. internet down).
     var wait = trackErrors > 3 ? 20000 : 2000;
     setTimeout(function () { reportEnded('failed'); }, wait);
@@ -308,6 +498,7 @@
 
   function apply(s) {
     if (!s || !s.rev) return;
+    if (!state) setTimeout(function () { hideSplash('timeout'); }, 25000);
     state = s;
 
     applyPromo();
@@ -319,7 +510,16 @@
       loadedN = 0; // force the playlist song to reload below
     }
     if (!s.live) {
-      if (s.current && s.current.n !== loadedN) {
+      if (localAhead && s.current) {
+        if (s.current.n === localAhead.fromN) {
+          // Server hasn't heard the song ended yet; keep playing locally.
+        } else if (localAhead.url && abs(s.current.url) === localAhead.url) {
+          loadedN = s.current.n;  // the server caught up to exactly what we are playing
+          localAhead = null;
+        } else {
+          loadTrack(s.current);   // the server chose differently (e.g. a request): follow it
+        }
+      } else if (s.current && s.current.n !== loadedN) {
         loadTrack(s.current);
       } else if (!s.current && audio.getAttribute('src')) {
         audio.pause();
@@ -343,6 +543,8 @@
       }
     }
 
+    if (!s.live && s.next) preloadNext(s.next);
+
     updateNowPlaying();
     if (debugBox.style.display !== 'none') renderDebug();
   }
@@ -352,16 +554,18 @@
     if (polling) return;
     polling = true;
     clearTimeout(pollTimer);
-    xhr('GET', '/api/tv/state?r=' + Date.now(), null, function (err, data) {
+    // Sending our revision lets the server reply with a few bytes when nothing changed.
+    xhr('GET', '/api/tv/state?rev=' + (state ? state.rev : 0) + '&r=' + Date.now(), null, function (err, data) {
       polling = false;
       if (err) {
         pollFailures++;
         if (pollFailures === 1 || pollFailures % 20 === 0) log('poll failed: ' + err.message);
-        if (!state && pollFailures >= 2) showMsg('Connecting to Mani Salon TV server… check the TV\'s internet connection.');
+        if (!state && pollFailures >= 2) splashText('Connecting… please check the TV\'s internet connection');
       } else {
         pollFailures = 0;
-        showMsg('');
-        apply(data);
+        splashText('');
+        if (!data.same) apply(data);
+        if (pendingEndN && !pendingEndTimer) retryPendingEnd();
       }
       // Back off gently while offline; media already loaded keeps playing meanwhile.
       var delay = pollFailures ? Math.min(30000, POLL_MS * (1 + pollFailures)) : POLL_MS;
@@ -381,8 +585,8 @@
       lastVideoTime = video.currentTime;
       if (videoStuck >= 4) {
         log('promo stalled -> reloading promo');
-        var u = videoUrl; videoUrl = ''; videoStuck = 0;
-        video.src = u; videoUrl = u; safePlay(video);
+        var u = videoSrcNow || videoUrl; videoStuck = 0;
+        video.src = u; safePlay(video); // videoUrl (the logical promo) is unchanged
       }
     }
     // Live stream stalled for ~60 s (or never started within 45 s) -> back to the playlist.
@@ -419,6 +623,9 @@
       videoOk: !videoFailedAt,
       needsStart: needsStart,
       liveN: liveN,
+      promoInMemory: !!(promoMem.blobUrl && videoSrcNow === promoMem.blobUrl),
+      nextPreloaded: !!nextMem.blobUrl,
+      offlineAhead: !!localAhead,
       livePlaying: !!(liveN && !audio.paused && audio.currentTime > 0),
       errors: errors.slice(-5),
       uptime: Math.round((Date.now() - bootAt) / 1000),

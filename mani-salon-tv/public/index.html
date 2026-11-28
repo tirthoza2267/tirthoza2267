@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mani Salon TV</title>
-<link rel="stylesheet" href="/tv.css">
+<link rel="stylesheet" href="tv.css">
 </head>
 <body>
   <!-- Promo layer. The <video> is created once and is NEVER reloaded when songs change. -->
@@ -14,24 +14,40 @@
   <!-- Music layer: one audio element only (each extra media element costs a TV hardware decoder). -->
   <audio id="music" preload="auto"></audio>
 
-  <div id="np" class="np" style="display:none">
-    <div class="np-icon">&#9835;</div>
+  <!-- Song tag: shown briefly when a song starts (or always / never, set from the phone). -->
+  <div id="np" class="np">
+    <div class="eq" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="np-text">
       <div id="np-title" class="np-title"></div>
       <div id="np-artist" class="np-artist"></div>
     </div>
   </div>
 
+  <!-- Splash: covers the screen until the promo is showing. -->
+  <div id="splash" class="splash">
+    <div class="splash-inner">
+      <img id="splash-logo" class="splash-logo" src="brand/logo.png" alt="Mani Salon" style="display:none"
+           onload="this.style.display='';document.getElementById('wordmark').style.display='none'">
+      <div id="wordmark" class="wordmark">
+        <div class="wm-main">Mani</div>
+        <div class="wm-rule"></div>
+        <div class="wm-sub">SALON</div>
+      </div>
+      <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div id="splash-status" class="splash-status"></div>
+    </div>
+  </div>
+
   <div id="start" class="start" style="display:none">
     <div class="start-box">
-      <div class="start-title">Mani Salon TV</div>
-      <div class="start-msg">Press <b>OK</b> on your TV remote to start the music</div>
+      <div class="start-title">Mani Salon</div>
+      <div class="start-msg">Press <b>OK</b> on the TV remote to start the music</div>
     </div>
   </div>
 
   <div id="msg" class="msg" style="display:none"></div>
   <div id="debug" class="debug" style="display:none"></div>
 
-  <script src="/tv.js"></script>
+  <script src="tv.js"></script>
 </body>
 </html>

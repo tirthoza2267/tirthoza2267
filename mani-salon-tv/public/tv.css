@@ -1,46 +1,98 @@
 /* Mani Salon TV — TV player styles.
-   Tizen 3.0 (2017) = Chromium 47: no CSS variables, no grid, no backdrop-filter. Flexbox only. */
+   Tizen 3.0 (2017) = Chromium 47: no CSS variables, no grid, no backdrop-filter, no gap on flex.
+   Fonts are bundled (brand/fonts), so the TV never needs the internet for its typography. */
+@font-face { font-family: "Mani Serif"; src: url("brand/fonts/cormorant-600.woff2") format("woff2"); font-weight: 600; }
+@font-face { font-family: "Mani Serif"; src: url("brand/fonts/cormorant-500.woff2") format("woff2"); font-weight: 500; }
+@font-face { font-family: "Mani Sans"; src: url("brand/fonts/inter-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "Mani Sans"; src: url("brand/fonts/inter-600.woff2") format("woff2"); font-weight: 600; }
+
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%;
   background: #000; overflow: hidden; cursor: none;
-  font-family: "Samsung Sans", "SamsungOne", Helvetica, Arial, sans-serif;
-  color: #fff;
+  font-family: "Mani Sans", "SamsungOne", Helvetica, Arial, sans-serif;
+  color: #faf4ee;
+  -webkit-font-smoothing: antialiased;
 }
+
+/* ---- promo: fullscreen, nothing on top of it by default */
 #promo, #poster {
   position: absolute; left: 0; top: 0; width: 100%; height: 100%;
   object-fit: contain; background: #000; border: 0;
 }
 #music { position: absolute; width: 1px; height: 1px; opacity: 0; left: 0; top: 0; }
 
+/* ---- song tag (bottom-left, fades in and out) */
 .np {
-  position: absolute; left: 3vw; bottom: 4vh;
+  position: absolute; left: 3.2vw; bottom: 5vh;
   display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
-  max-width: 60vw; padding: 1vh 1.6vw 1vh 1.2vw;
-  background: rgba(0, 0, 0, 0.55); border-radius: 1.2vh;
+  max-width: 52vw; padding: 1.4vh 2vw 1.4vh 1.5vw;
+  background: rgba(18, 7, 21, 0.72);
+  border-left: 0.35vh solid #debe8c;
+  border-radius: 0 1.2vh 1.2vh 0;
+  opacity: 0; -webkit-transform: translateY(1.2vh); transform: translateY(1.2vh);
+  -webkit-transition: opacity 0.8s ease, -webkit-transform 0.8s ease; transition: opacity 0.8s ease, transform 0.8s ease;
 }
-.np-icon { font-size: 4vh; margin-right: 1vw; color: #f3c6d8; }
-.np-text { overflow: hidden; }
+.np.show { opacity: 1; -webkit-transform: none; transform: none; }
+.np-text { overflow: hidden; margin-left: 1.3vw; }
 .np-title, .np-artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.np-title { font-size: 2.8vh; font-weight: bold; }
-.np-artist { font-size: 2.2vh; opacity: 0.8; margin-top: 0.3vh; }
+.np-title { font-size: 2.9vh; font-weight: 600; letter-spacing: 0.01em; }
+.np-artist { font-size: 2.1vh; color: rgba(250, 244, 238, 0.72); margin-top: 0.35vh; }
 
+/* small animated equaliser in champagne gold */
+.eq { display: -webkit-flex; display: flex; -webkit-align-items: flex-end; align-items: flex-end; height: 3vh; width: 2.4vh; }
+.eq i { display: block; width: 0.55vh; margin-right: 0.3vh; height: 40%; background: #debe8c; border-radius: 0.2vh;
+  -webkit-animation: eq 1.1s ease-in-out infinite; animation: eq 1.1s ease-in-out infinite; }
+.eq i:nth-child(2) { -webkit-animation-delay: 0.35s; animation-delay: 0.35s; }
+.eq i:nth-child(3) { -webkit-animation-delay: 0.7s; animation-delay: 0.7s; margin-right: 0; }
+.eq.paused i { -webkit-animation-play-state: paused; animation-play-state: paused; }
+@-webkit-keyframes eq { 0%, 100% { height: 30%; } 50% { height: 100%; } }
+@keyframes eq { 0%, 100% { height: 30%; } 50% { height: 100%; } }
+
+/* ---- splash */
+.splash {
+  position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+  background: #18091b;
+  background: -webkit-radial-gradient(50% 42%, circle farthest-corner, #4a214e 0%, #18091b 70%);
+  background: radial-gradient(circle farthest-corner at 50% 42%, #4a214e 0%, #18091b 70%);
+  -webkit-transition: opacity 1.2s ease; transition: opacity 1.2s ease;
+}
+.splash.hide { opacity: 0; }
+.splash-inner { text-align: center; }
+.splash-logo { max-width: 38vw; max-height: 38vh; }
+.wordmark { color: #faf4ee; }
+.wm-main { font-family: "Mani Serif", Georgia, serif; font-weight: 600; font-size: 17vh; line-height: 1; letter-spacing: 0.01em; }
+.wm-rule { width: 12vh; height: 0.25vh; background: #debe8c; margin: 2.2vh auto 2vh; }
+.wm-sub { font-weight: 600; font-size: 3.6vh; letter-spacing: 1.1em; padding-left: 1.1em; color: #debe8c; }
+.dots { margin-top: 6vh; height: 1.2vh; }
+.dots i { display: inline-block; width: 1vh; height: 1vh; margin: 0 0.7vh; border-radius: 50%; background: #debe8c; opacity: 0.25;
+  -webkit-animation: dot 1.4s ease-in-out infinite; animation: dot 1.4s ease-in-out infinite; }
+.dots i:nth-child(2) { -webkit-animation-delay: 0.2s; animation-delay: 0.2s; }
+.dots i:nth-child(3) { -webkit-animation-delay: 0.4s; animation-delay: 0.4s; }
+@-webkit-keyframes dot { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+@keyframes dot { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+.splash-status { margin-top: 3vh; font-size: 2.3vh; color: rgba(250, 244, 238, 0.62); min-height: 3vh; }
+
+/* ---- "press OK" card */
 .start {
   position: absolute; left: 0; top: 0; right: 0; bottom: 0;
-  display: -webkit-flex; display: flex;
-  -webkit-align-items: center; align-items: center;
+  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
   -webkit-justify-content: center; justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(10, 3, 12, 0.55);
 }
-.start-box { text-align: center; padding: 5vh 6vw; background: rgba(40, 18, 50, 0.92); border-radius: 2vh; }
-.start-title { font-size: 6vh; font-weight: bold; margin-bottom: 2vh; color: #f3c6d8; }
-.start-msg { font-size: 3.4vh; }
+.start-box { text-align: center; padding: 5vh 7vw; background: rgba(28, 11, 32, 0.94); border-radius: 2vh; border: 0.2vh solid rgba(222, 190, 140, 0.45); }
+.start-title { font-family: "Mani Serif", Georgia, serif; font-weight: 600; font-size: 7vh; color: #faf4ee; margin-bottom: 2vh; }
+.start-msg { font-size: 3vh; color: rgba(250, 244, 238, 0.85); }
+.start-msg b { color: #debe8c; }
 
+/* ---- rare messages + diagnostics (UP key) */
 .msg {
-  position: absolute; left: 0; right: 0; top: 4vh; text-align: center;
-  font-size: 2.6vh; padding: 1vh 2vw; background: rgba(0, 0, 0, 0.6);
+  position: absolute; left: 50%; top: 4vh; -webkit-transform: translateX(-50%); transform: translateX(-50%);
+  font-size: 2.3vh; padding: 1.1vh 2.4vw; background: rgba(18, 7, 21, 0.82); border-radius: 3vh; white-space: nowrap;
 }
 .debug {
-  position: absolute; right: 1vw; top: 1vh; width: 42vw; max-height: 90vh; overflow: hidden;
-  background: rgba(0, 0, 0, 0.8); font-family: monospace; font-size: 1.6vh; line-height: 1.35;
-  padding: 1vh 1vw; white-space: pre-wrap; word-wrap: break-word; color: #9f9;
+  position: absolute; right: 1vw; top: 1vh; width: 44vw; max-height: 90vh; overflow: hidden;
+  background: rgba(0, 0, 0, 0.82); font-family: monospace; font-size: 1.6vh; line-height: 1.35;
+  padding: 1vh 1vw; white-space: pre-wrap; word-wrap: break-word; color: #9f9; border-radius: 1vh;
 }

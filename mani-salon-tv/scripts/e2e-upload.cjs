@@ -30,8 +30,8 @@ const fetch = (() => {
   const post = (p, body) => fetch(BASE + p, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   // Over-limit file is refused before any bytes are sent.
-  const big = await post('/api/upload/start', { kind: 'video', name: 'too-big.mp4', size: 500 * 1048576 + 1 });
-  ok(big.status === 413, 'over 500 MB refused up front: ' + (await big.json()).error);
+  const big = await post('/api/upload/start', { kind: 'video', name: 'too-big.mp4', size: 1024 * 1048576 + 1 });
+  ok(big.status === 413, 'over 1 GB refused up front: ' + (await big.json()).error);
 
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   const ctx = await browser.newContext({ ...devices['iPhone 13'] });
@@ -80,7 +80,9 @@ const fetch = (() => {
   await ph.waitForFunction(() => /resumed/.test(document.getElementById('upload-status').textContent) || /Uploaded/.test(document.getElementById('upload-status').textContent), null, { timeout: 60000 });
   const firstPct = parseInt(await ph.textContent('#upload-pct'), 10) || 0;
   ok(firstPct >= 30, `upload resumed at ${firstPct}% instead of starting over`);
-  await ph.waitForFunction(() => /Uploaded 1 file/.test(document.getElementById('upload-status').textContent), null, { timeout: 30 * 60000 });
+  await ph.waitForFunction(() => /Uploaded 1 file|failed|Pick the same file|error/i.test(document.getElementById('upload-status').textContent), null, { timeout: 30 * 60000 });
+  const finalStatus = await ph.textContent('#upload-status');
+  if (!/Uploaded 1 file/.test(finalStatus)) throw new Error('upload did not finish: ' + finalStatus);
   const secs = (Date.now() - t0) / 1000;
   ok(true, `${(SIZE / 1048576).toFixed(0)} MB upload finished in ${secs.toFixed(0)} s (${(SIZE * 8 / secs / 1e6).toFixed(1)} Mbps incl. retries)`);
   const note = await ph.textContent('#upload-note');
@@ -113,7 +115,7 @@ const fetch = (() => {
     document.addEventListener('waiting', (e) => { if (e.target.id === 'promo') window.__stalls++; }, true);
   });
   await tv.goto(BASE + '/');
-  await tv.waitForFunction((k) => document.getElementById('promo').src.includes(encodeURIComponent(k.split('/')[1])) && document.getElementById('promo').currentTime > 1, KEY, { timeout: 60000 });
+  await tv.waitForFunction((k) => (document.getElementById('promo').getAttribute('data-url') || '').includes(encodeURIComponent(k.split('/')[1])) && document.getElementById('promo').currentTime > 1, KEY, { timeout: 60000 });
   const dur = await tv.evaluate(() => document.getElementById('promo').duration);
   ok(dur > 0, `TV plays the new promo (${dur.toFixed(1)} s long)`);
   await tv.waitForFunction(() => window.__loops >= 2, null, { timeout: (dur * 2 + 60) * 1000 });

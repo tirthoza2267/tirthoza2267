@@ -20,6 +20,12 @@
 
   if (!server) { loadLocal(); return; }
 
+  // Newest styles too (bundled tv.css is already applied; this only overrides it when online).
+  var css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = server + '/tv.css?v=' + Math.floor(new Date().getTime() / 3600000);
+  document.getElementsByTagName('head')[0].appendChild(css);
+
   var remote = document.createElement('script');
   // Hourly cache-buster: picks up updates without re-downloading on every launch.
   remote.src = server + '/tv.js?v=' + Math.floor(new Date().getTime() / 3600000);

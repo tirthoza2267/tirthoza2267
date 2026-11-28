@@ -24,10 +24,11 @@ const MAX_SINGLE_UPLOAD = 95 * MB; // one-request uploads (sample seeding); Clou
 // Large files are uploaded in parts (resumable). Each part is one request well under 100 MB.
 const PART_SIZE = 8 * MB; // must be a multiple of CHUNK
 const PART_CHUNKS = PART_SIZE / CHUNK;
-const MAX_BYTES = { music: 100 * MB, video: 500 * MB, image: 25 * MB };
+const MAX_BYTES = { music: 1024 * MB, video: 1024 * MB, image: 25 * MB };
 // Free plan: 5 GB of Durable Object storage in total. Keep headroom for state and SQLite overhead.
 const STORAGE_BUDGET = 4.6 * 1024 * MB;
-const UPLOAD_TTL = 48 * 3600 * 1000; // unfinished uploads are discarded after 48 h
+const UPLOAD_TTL = 24 * 3600 * 1000; // unfinished uploads are discarded after 24 h (by the alarm)
+const MAX_PLAYLISTS = 50;
 
 const KINDS = {
   music: { prefix: 'music/', exts: ['mp3', 'm4a', 'aac'] },
@@ -57,6 +58,7 @@ function defaultState() {
     shuffle: true,
     includeSamples: true,
     showNowPlaying: true,
+    npMode: 'brief', // song tag on the TV: 'brief' (a few seconds per song) | 'always' | 'off'
     display: 'video', // 'video' | 'image'
     video: null, // { id, url, title }  (ensurePlayable picks one)
     image: null,
@@ -116,7 +118,7 @@ function sanitizeFilename(name) {
     .trim()
     .slice(0, 150);
 }
-const trackRef = (item) => ({ id: item.id, title: item.title, artist: item.artist || '', url: item.url });
+const trackRef = (item) => ({ id: item.id, title: item.title, artist: item.artist || '', url: item.url, size: item.size || 0 });
 const isHttpUrl = (u) => /^https?:\/\/\S+$/i.test(u) && u.length <= MAX_LIVE_URL;
 
 // ---------------------------------------------------------------- playlist logic (pure)
@@ -130,8 +132,9 @@ function setCurrent(state, item) {
   state.current = item ? { n: state.playSeq, ...trackRef(item) } : null;
 }
 
-function pickNext(state, music) {
-  if (state.queue.length) return state.queue.shift();
+// Chooses the next library song (not the request queue). Never repeats the current song when
+// any other exists, and avoids the last few songs played.
+function chooseSong(state, music) {
   if (!music.length) return null;
   if (state.shuffle) {
     const avoid = new Set(state.history.slice(-Math.min(10, music.length - 1)));
@@ -145,17 +148,36 @@ function pickNext(state, music) {
   return music[(idx + 1) % music.length];
 }
 
-const advance = (state, music) => setCurrent(state, pickNext(state, music));
+// The next song is picked one step ahead (state.nextUp) so the TV can preload it; advancing then
+// plays exactly what the TV already has in memory, which keeps music going on weak connections.
+function pickNext(state, music) {
+  if (state.queue.length) return state.queue.shift();
+  const nu = state.nextUp && music.find((m) => m.id === state.nextUp.id);
+  return nu || chooseSong(state, music);
+}
+
+function advance(state, music) {
+  setCurrent(state, pickNext(state, music));
+  refreshNextUp(state, music);
+}
+
+function refreshNextUp(state, music) {
+  if (state.queue.length) { state.nextUp = null; return; }
+  if (state.nextUp && state.nextUp.id !== (state.current && state.current.id) && music.some((m) => m.id === state.nextUp.id)) return;
+  const n = chooseSong(state, music);
+  state.nextUp = n ? trackRef(n) : null;
+}
 
 function fullLibrary(state, uploaded) {
   return uploaded.concat(SAMPLES.filter((s) => s.kind !== 'music' || state.includeSamples));
 }
 
 // Always have a song, a promo video and an image selected when any exist.
-function ensurePlayable(state, uploaded) {
+function ensurePlayable(state, uploaded, playMusic) {
   const lib = fullLibrary(state, uploaded);
-  const music = lib.filter((i) => i.kind === 'music');
+  const music = playMusic || lib.filter((i) => i.kind === 'music');
   if (!state.current && music.length) advance(state, music);
+  else refreshNextUp(state, music);
   for (const kind of ['video', 'image']) {
     if (!state[kind] || !lib.some((i) => i.id === state[kind].id)) {
       const first = lib.find((i) => i.kind === kind && !i.sample) || lib.find((i) => i.kind === kind);
@@ -171,21 +193,24 @@ function tvView(state) {
     playing: state.playing,
     volume: state.volume,
     showNowPlaying: state.showNowPlaying,
+    npMode: state.npMode,
     display: state.display,
     video: state.video,
     image: state.image,
     current: state.current,
     live: state.live,
     upNext: state.queue[0] ? { title: state.queue[0].title, artist: state.queue[0].artist } : null,
+    // What plays after the current song: the TV preloads it into memory.
+    next: state.queue[0] ? { id: state.queue[0].id, url: state.queue[0].url, size: state.queue[0].size || 0 } : state.nextUp ? { id: state.nextUp.id, url: state.nextUp.url, size: state.nextUp.size || 0 } : null,
     cmd: state.cmd,
     serverTime: Date.now(),
   };
 }
 
 // Returns false when nothing changed.
-function applyControl(s, body, lib) {
+function applyControl(s, body, lib, playMusic) {
   const action = body && body.action;
-  const music = lib.filter((i) => i.kind === 'music');
+  const music = playMusic || lib.filter((i) => i.kind === 'music');
   const find = (id) => lib.find((i) => i.id === id);
   switch (action) {
     case 'play': s.playing = true; break;
@@ -226,6 +251,7 @@ function applyControl(s, body, lib) {
       if (s.queue.length >= MAX_QUEUE) throw new Error('Queue is full');
       const q = { qid: crypto.randomUUID().slice(0, 8), ...trackRef(t) };
       if (action === 'playNext') s.queue.unshift(q); else s.queue.push(q);
+      s.nextUp = null;
       break;
     }
     case 'dequeue': {
@@ -273,7 +299,12 @@ function applyControl(s, body, lib) {
     }
     case 'shuffle': s.shuffle = !!body.value; break;
     case 'includeSamples': s.includeSamples = !!body.value; break;
-    case 'showNowPlaying': s.showNowPlaying = !!body.value; break;
+    case 'showNowPlaying': s.showNowPlaying = !!body.value; s.npMode = body.value ? 'brief' : 'off'; break;
+    case 'npMode':
+      if (!['brief', 'always', 'off'].includes(body.value)) throw new Error('Bad song tag mode');
+      s.npMode = body.value;
+      s.showNowPlaying = body.value !== 'off';
+      break;
     case 'display':
       if (body.value !== 'video' && body.value !== 'image') throw new Error('Bad display mode');
       s.display = body.value;
@@ -338,24 +369,50 @@ export class Salon extends DurableObject {
         size INTEGER NOT NULL, parts INTEGER NOT NULL, created INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS upload_parts (id TEXT NOT NULL, idx INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (id, idx));
+      CREATE TABLE IF NOT EXISTS trash (blob TEXT PRIMARY KEY, size INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS playlist_items (pl TEXT NOT NULL, key TEXT NOT NULL, added INTEGER NOT NULL, PRIMARY KEY (pl, key));
     `);
+    // v2: a file's bytes live under `blob` (its upload's chunk key), so finishing a 500 MB upload
+    // only writes one metadata row instead of rewriting every chunk.
+    const cols = (t) => this.sql.exec(`PRAGMA table_info(${t})`).toArray().map((c) => c.name);
+    if (!cols('files').includes('blob')) this.sql.exec('ALTER TABLE files ADD COLUMN blob TEXT');
+    if (!cols('files').includes('duration')) this.sql.exec('ALTER TABLE files ADD COLUMN duration REAL NOT NULL DEFAULT 0');
+    if (!cols('uploads').includes('playlist')) this.sql.exec("ALTER TABLE uploads ADD COLUMN playlist TEXT NOT NULL DEFAULT ''");
+    if (!cols('uploads').includes('duration')) this.sql.exec('ALTER TABLE uploads ADD COLUMN duration REAL NOT NULL DEFAULT 0');
     this.state = null;
     this.tv = null; // last heartbeat, memory only (repopulated by the TV every 30 s)
     ctx.blockConcurrencyWhile(async () => {
       const saved = await ctx.storage.get('state');
       this.state = saved ? { ...defaultState(), ...saved } : defaultState();
-      ensurePlayable(this.state, this.uploaded());
+      ensurePlayable(this.state, this.uploaded(), this.playMusic());
     });
   }
 
   // ---- library
 
   uploaded() {
-    const rows = this.sql.exec('SELECT key, kind, title, artist, size, uploaded FROM files WHERE sample = 0 ORDER BY artist, title').toArray();
-    return rows.map((r) => ({ id: r.key, kind: r.kind, title: r.title, artist: r.artist, url: mediaUrl(r.key, r.uploaded), size: r.size, uploaded: r.uploaded }));
+    const rows = this.sql.exec('SELECT key, kind, title, artist, size, uploaded, duration FROM files WHERE sample = 0 ORDER BY artist, title').toArray();
+    return rows.map((r) => ({ id: r.key, kind: r.kind, title: r.title, artist: r.artist, url: mediaUrl(r.key, r.uploaded), size: r.size, uploaded: r.uploaded, duration: r.duration || 0 }));
   }
   library() {
     return fullLibrary(this.state, this.uploaded());
+  }
+
+  playlists() {
+    const pls = this.sql.exec('SELECT id, name FROM playlists ORDER BY created').toArray();
+    const items = this.sql.exec('SELECT pl, key FROM playlist_items ORDER BY added').toArray();
+    return pls.map((p) => ({ id: p.id, name: p.name, items: items.filter((i) => i.pl === p.id).map((i) => i.key) }));
+  }
+
+  // Songs the TV chooses from: the active playlist if one is set (and not empty), else everything.
+  playMusic(lib) {
+    const music = (lib || this.library()).filter((i) => i.kind === 'music');
+    const ap = this.state.activePlaylist;
+    if (!ap) return music;
+    const keys = new Set(this.sql.exec('SELECT key FROM playlist_items WHERE pl = ?', ap.id).toArray().map((r) => r.key));
+    const inPl = music.filter((m) => keys.has(m.id));
+    return inPl.length ? inPl : music;
   }
 
   async save() {
@@ -395,12 +452,14 @@ export class Salon extends DurableObject {
   }
 
   async storeFile(request, key, kind, type, sample) {
-    this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
-    const size = await this.writeChunks(request.body, key, 0, MAX_SINGLE_UPLOAD);
+    const blob = 'b/' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    let size;
+    try { size = await this.writeChunks(request.body, blob, 0, MAX_SINGLE_UPLOAD); } catch (e) { this.trashBlob(blob, 0); throw e; }
+    this.retireFile(key);
     const parsed = parseName(key.slice(key.indexOf('/') + 1));
     this.sql.exec(
-      'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      key, kind, parsed.title, parsed.artist, type, size, Date.now(), sample ? 1 : 0,
+      'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      key, kind, parsed.title, parsed.artist, type, size, Date.now(), sample ? 1 : 0, blob,
     );
     return size;
   }
@@ -408,13 +467,52 @@ export class Salon extends DurableObject {
   storageUsed() {
     const files = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM files').one().b;
     const pending = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM uploads').one().b;
-    return files + pending;
+    const trash = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS b FROM trash').one().b;
+    return files + pending + trash;
+  }
+
+  // Big deletes are done in small batches by an alarm, so no single request has to delete
+  // hundreds of megabytes (which is what made finishing near-500 MB uploads fail).
+  trashBlob(blob, size) {
+    this.sql.exec('INSERT OR REPLACE INTO trash (blob, size, since) VALUES (?, ?, ?)', blob, size || 0, Date.now());
+    this.ctx.storage.setAlarm(Date.now() + 2000);
+  }
+
+  // Unlink a stored file (if any) and send its bytes to the trash.
+  retireFile(key) {
+    const old = this.sql.exec('SELECT size, COALESCE(blob, key) AS blob FROM files WHERE key = ?', key).toArray()[0];
+    if (!old) return;
+    this.sql.exec('DELETE FROM files WHERE key = ?', key);
+    this.trashBlob(old.blob, old.size);
+  }
+
+  async alarm() {
+    // Unfinished uploads expire automatically.
+    for (const u of this.sql.exec('SELECT id FROM uploads WHERE created < ?', Date.now() - UPLOAD_TTL).toArray()) this.dropUpload(u.id);
+    const BATCH = 40; // ~40 MB per run
+    let left = BATCH;
+    for (const t of this.sql.exec('SELECT blob FROM trash ORDER BY since').toArray()) {
+      const rows = this.sql.exec('SELECT idx FROM chunks WHERE key = ? ORDER BY idx LIMIT ?', t.blob, left).toArray();
+      if (rows.length) {
+        this.sql.exec('DELETE FROM chunks WHERE key = ? AND idx <= ?', t.blob, rows[rows.length - 1].idx);
+        left -= rows.length;
+      }
+      if (rows.length < BATCH && !this.sql.exec('SELECT 1 FROM chunks WHERE key = ? LIMIT 1', t.blob).toArray().length) {
+        this.sql.exec('DELETE FROM trash WHERE blob = ?', t.blob);
+      }
+      if (left <= 0) break;
+    }
+    if (this.sql.exec('SELECT 1 FROM trash LIMIT 1').toArray().length) { await this.ctx.storage.setAlarm(Date.now() + 1000); return; }
+    // Check back for expiring uploads (one alarm = one row written; only while uploads are pending).
+    const oldest = this.sql.exec('SELECT MIN(created) AS c FROM uploads').one().c;
+    if (oldest) await this.ctx.storage.setAlarm(Math.max(Date.now() + 60000, oldest + UPLOAD_TTL + 1000));
   }
 
   dropUpload(id) {
-    this.sql.exec('DELETE FROM chunks WHERE key = ?', 'tmp/' + id);
+    const u = this.sql.exec('SELECT size FROM uploads WHERE id = ?', id).toArray()[0];
     this.sql.exec('DELETE FROM upload_parts WHERE id = ?', id);
     this.sql.exec('DELETE FROM uploads WHERE id = ?', id);
+    if (u) this.trashBlob('tmp/' + id, u.size);
   }
 
   // After a new file is in place: point the promo/now-playing at the new version.
@@ -428,14 +526,16 @@ export class Salon extends DurableObject {
       if (s.current && s.current.id === key) s.current = { ...s.current, url };
       s.queue = s.queue.map((q) => (q.id === key ? { ...q, url } : q));
     }
-    ensurePlayable(s, this.uploaded());
+    ensurePlayable(s, this.uploaded(), this.playMusic());
   }
 
   serveMedia(request, key) {
-    const file = this.sql.exec('SELECT type, size FROM files WHERE key = ?', key).toArray()[0];
+    const file = this.sql.exec('SELECT type, size, COALESCE(blob, key) AS blob FROM files WHERE key = ?', key).toArray()[0];
     if (!file) return new Response('Not found', { status: 404, headers: CORS });
     const size = file.size;
-    const headers = new Headers({ 'content-type': file.type, 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=86400', ...CORS });
+    // Versioned URLs (?v=upload time) never change content, so devices may cache them for a year.
+    const immutable = new URL(request.url).searchParams.has('v');
+    const headers = new Headers({ 'content-type': file.type, 'accept-ranges': 'bytes', 'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=86400', ...CORS });
     let start = 0, end = size - 1, status = 200;
     const range = request.headers.get('range');
     if (range) {
@@ -452,11 +552,12 @@ export class Salon extends DurableObject {
 
     // Stream one chunk at a time so even a 60 MB video never sits in memory.
     const sql = this.sql;
+    const blob = file.blob;
     let idx = Math.floor(start / CHUNK), pos = start;
     const body = new ReadableStream({
       pull(controller) {
         if (pos > end) { controller.close(); return; }
-        const row = sql.exec('SELECT data FROM chunks WHERE key = ? AND idx = ?', key, idx).toArray()[0];
+        const row = sql.exec('SELECT data FROM chunks WHERE key = ? AND idx = ?', blob, idx).toArray()[0];
         if (!row) { controller.error(new Error('missing chunk')); return; }
         const data = new Uint8Array(row.data);
         const from = pos - idx * CHUNK;
@@ -487,12 +588,16 @@ export class Salon extends DurableObject {
       }
 
       // ---- TV endpoints (public: the TV has no login; they only read or report)
-      if (path === '/api/tv/state' && method === 'GET') return json(tvView(s));
+      if (path === '/api/tv/state' && method === 'GET') {
+        // The TV sends the revision it has; if nothing changed the reply is a few bytes.
+        if (Number(url.searchParams.get('rev')) === s.rev) return json({ same: 1, rev: s.rev });
+        return json(tvView(s));
+      }
 
       if (path === '/api/tv/ended' && method === 'POST') {
         const body = await request.json().catch(() => ({}));
         if (s.current && s.current.n === Number(body.n)) {
-          advance(s, this.library().filter((i) => i.kind === 'music'));
+          advance(s, this.playMusic());
           await this.save();
         }
         return json(tvView(s));
@@ -522,6 +627,9 @@ export class Salon extends DurableObject {
           needsStart: !!b.needsStart,
           liveN: Number(b.liveN) || 0,
           livePlaying: !!b.livePlaying,
+          promoInMemory: !!b.promoInMemory,
+          nextPreloaded: !!b.nextPreloaded,
+          offlineAhead: !!b.offlineAhead,
           errors: Array.isArray(b.errors) ? b.errors.slice(-5).map((e) => String(e).slice(0, 200)) : [],
           ua: String(request.headers.get('user-agent') || '').slice(0, 200),
           uptime: Number(b.uptime) || 0,
@@ -549,13 +657,69 @@ export class Salon extends DurableObject {
 
       if (path === '/api/remote/status' && method === 'GET') return json({ state: s, tv: this.tv, now: Date.now() });
 
-      if (path === '/api/library' && method === 'GET') return json({ items: this.library() });
+      if (path === '/api/library' && method === 'GET') return json({ items: this.library(), playlists: this.playlists() });
+
+      if (path === '/api/playlist' && method === 'POST') {
+        const b = await request.json().catch(() => ({}));
+        const name = String(b.name || '').trim().slice(0, 60);
+        const exists = (id) => this.sql.exec('SELECT 1 FROM playlists WHERE id = ?', id).toArray().length > 0;
+        const lib = this.library();
+        const validKeys = (keys) => (Array.isArray(keys) ? keys : []).map(String).filter((k) => lib.some((i) => i.id === k && i.kind === 'music')).slice(0, 5000);
+        let created = null;
+        switch (b.action) {
+          case 'create': {
+            if (!name) return errorJson('Give the playlist a name');
+            if (this.sql.exec('SELECT COUNT(*) AS n FROM playlists').one().n >= MAX_PLAYLISTS) return errorJson('Too many playlists');
+            created = crypto.randomUUID().slice(0, 8);
+            this.sql.exec('INSERT INTO playlists (id, name, created) VALUES (?, ?, ?)', created, name, Date.now());
+            for (const k of validKeys(b.keys)) this.sql.exec('INSERT OR IGNORE INTO playlist_items (pl, key, added) VALUES (?, ?, ?)', created, k, Date.now());
+            break;
+          }
+          case 'rename':
+            if (!exists(b.id) || !name) return errorJson('Playlist not found');
+            this.sql.exec('UPDATE playlists SET name = ? WHERE id = ?', name, b.id);
+            if (s.activePlaylist && s.activePlaylist.id === b.id) { s.activePlaylist = { id: b.id, name }; await this.save(); }
+            break;
+          case 'delete':
+            this.sql.exec('DELETE FROM playlist_items WHERE pl = ?', String(b.id));
+            this.sql.exec('DELETE FROM playlists WHERE id = ?', String(b.id));
+            if (s.activePlaylist && s.activePlaylist.id === b.id) { s.activePlaylist = null; s.nextUp = null; refreshNextUp(s, this.playMusic()); await this.save(); }
+            break;
+          case 'add':
+          case 'remove': {
+            if (!exists(b.id)) return errorJson('Playlist not found');
+            const now = Date.now();
+            for (const k of validKeys(b.keys)) {
+              if (b.action === 'add') this.sql.exec('INSERT OR IGNORE INTO playlist_items (pl, key, added) VALUES (?, ?, ?)', b.id, k, now);
+              else this.sql.exec('DELETE FROM playlist_items WHERE pl = ? AND key = ?', b.id, k);
+            }
+            if (s.activePlaylist && s.activePlaylist.id === b.id) { s.nextUp = null; refreshNextUp(s, this.playMusic()); await this.save(); }
+            break;
+          }
+          case 'play': {
+            // Switch the TV to this playlist (null = all songs); the next song comes from it.
+            if (b.id && !exists(b.id)) return errorJson('Playlist not found');
+            const pl = b.id ? this.sql.exec('SELECT id, name FROM playlists WHERE id = ?', b.id).one() : null;
+            s.activePlaylist = pl ? { id: pl.id, name: pl.name } : null;
+            s.nextUp = null;
+            const music = this.playMusic();
+            advance(s, music);
+            s.playing = true;
+            await this.save();
+            break;
+          }
+          default:
+            return errorJson('Unknown playlist action');
+        }
+        return json({ ok: true, created, playlists: this.playlists(), state: s });
+      }
 
       if (path === '/api/control' && method === 'POST') {
         const body = await request.json().catch(() => ({}));
         let changed;
-        try { changed = applyControl(s, body, this.library()); } catch (e) { return errorJson(e.message); }
-        if (changed) { ensurePlayable(s, this.uploaded()); await this.save(); }
+        const lib = this.library();
+        try { changed = applyControl(s, body, lib, this.playMusic(lib)); } catch (e) { return errorJson(e.message); }
+        if (changed) { ensurePlayable(s, this.uploaded(), this.playMusic()); await this.save(); }
         return json({ state: s });
       }
 
@@ -569,7 +733,7 @@ export class Salon extends DurableObject {
         const sample = url.searchParams.get('sample') === '1' && SAMPLES.some((x) => x.id === 'samples/' + filename);
         const key = (sample ? 'samples/' : KINDS[kind].prefix) + filename;
         try { await this.storeFile(request, key, kind, CONTENT_TYPES[ext], sample); } catch (e) { return errorJson(e.message, 413); }
-        if (sample) ensurePlayable(s, this.uploaded());
+        if (sample) ensurePlayable(s, this.uploaded(), this.playMusic());
         else this.afterFileStored(key, kind, filename, this.sql.exec('SELECT uploaded FROM files WHERE key = ?', key).one().uploaded);
         await this.save();
         return json({ ok: true, id: key });
@@ -588,7 +752,12 @@ export class Salon extends DurableObject {
         if (!filename || !KINDS[kind].exts.includes(ext)) return errorJson('Allowed ' + kind + ' file types: ' + KINDS[kind].exts.join(', '));
         const size = Number(body.size);
         if (!(size > 0) || !Number.isInteger(size)) return errorJson('Missing file size');
-        if (size > MAX_BYTES[kind]) return errorJson(`${kind === 'video' ? 'Videos' : kind === 'music' ? 'Songs' : 'Images'} can be up to ${MAX_BYTES[kind] / MB} MB; this file is ${Math.ceil(size / MB)} MB`, 413);
+        if (size > MAX_BYTES[kind]) {
+          const lim = MAX_BYTES[kind] >= 1024 * MB ? MAX_BYTES[kind] / 1024 / MB + ' GB' : MAX_BYTES[kind] / MB + ' MB';
+          return errorJson(`${kind === 'video' ? 'Videos' : kind === 'music' ? 'Songs' : 'Images'} can be up to ${lim}; this file is ${Math.ceil(size / MB)} MB`, 413);
+        }
+        const playlistId = kind === 'music' && body.playlistId && this.sql.exec('SELECT 1 FROM playlists WHERE id = ?', String(body.playlistId)).toArray().length ? String(body.playlistId) : '';
+        const duration = Math.max(0, Math.min(86400, Number(body.duration) || 0));
         const key = KINDS[kind].prefix + filename;
 
         // Clean out abandoned uploads.
@@ -599,6 +768,7 @@ export class Salon extends DurableObject {
         if (resumeId) {
           const u = this.sql.exec('SELECT * FROM uploads WHERE id = ?', resumeId).toArray()[0];
           if (u && u.key === key && u.size === size) {
+            if (playlistId && u.playlist !== playlistId) this.sql.exec('UPDATE uploads SET playlist = ? WHERE id = ?', playlistId, u.id);
             const received = this.sql.exec('SELECT idx FROM upload_parts WHERE id = ? ORDER BY idx', resumeId).toArray().map((r) => r.idx);
             return json({ id: u.id, partSize: PART_SIZE, parts: u.parts, received, resumed: true });
           }
@@ -613,7 +783,9 @@ export class Salon extends DurableObject {
 
         const id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
         const parts = Math.ceil(size / PART_SIZE);
-        this.sql.exec('INSERT INTO uploads (id, key, kind, name, size, parts, created) VALUES (?, ?, ?, ?, ?, ?, ?)', id, key, kind, filename, size, parts, Date.now());
+        this.sql.exec('INSERT INTO uploads (id, key, kind, name, size, parts, created, playlist, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, key, kind, filename, size, parts, Date.now(), playlistId, duration);
+        // Make sure abandoned uploads get cleaned up even if nobody uploads again.
+        if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + UPLOAD_TTL + 1000);
         return json({ id, partSize: PART_SIZE, parts, received: [], resumed: false });
       }
 
@@ -654,13 +826,14 @@ export class Salon extends DurableObject {
         const version = Date.now();
         const parsed = parseName(u.name);
         // Swap in the new file in one transaction: the TV never sees half a file.
+        // Only metadata changes here: the file's bytes stay where the parts were written.
         this.ctx.storage.transactionSync(() => {
-          this.sql.exec('DELETE FROM chunks WHERE key = ?', u.key);
-          this.sql.exec('UPDATE chunks SET key = ? WHERE key = ?', u.key, 'tmp/' + id);
+          this.retireFile(u.key);
           this.sql.exec(
-            'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
-            u.key, u.kind, parsed.title, parsed.artist, CONTENT_TYPES[extOf(u.name)], u.size, version,
+            'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample, blob, duration) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
+            u.key, u.kind, parsed.title, parsed.artist, CONTENT_TYPES[extOf(u.name)], u.size, version, 'tmp/' + id, u.duration || 0,
           );
+          if (u.playlist) this.sql.exec('INSERT OR IGNORE INTO playlist_items (pl, key, added) VALUES (?, ?, ?)', u.playlist, u.key, version);
           this.sql.exec('DELETE FROM upload_parts WHERE id = ?', id);
           this.sql.exec('DELETE FROM uploads WHERE id = ?', id);
         });
@@ -671,7 +844,8 @@ export class Salon extends DurableObject {
 
       if (path === '/api/upload/cancel' && method === 'POST') {
         const body = await request.json().catch(() => ({}));
-        this.dropUpload(String(body.id || ''));
+        if (body.all) for (const u of this.sql.exec('SELECT id FROM uploads').toArray()) this.dropUpload(u.id);
+        else this.dropUpload(String(body.id || ''));
         return json({ ok: true });
       }
 
@@ -679,18 +853,21 @@ export class Salon extends DurableObject {
         const body = await request.json().catch(() => ({}));
         const id = String(body.id || '');
         if (!Object.values(KINDS).some((k) => id.startsWith(k.prefix))) return errorJson('Cannot delete this item');
-        this.sql.exec('DELETE FROM chunks WHERE key = ?', id);
-        this.sql.exec('DELETE FROM files WHERE key = ?', id);
+        this.retireFile(id);
+        this.sql.exec('DELETE FROM playlist_items WHERE key = ?', id);
+        if (s.nextUp && s.nextUp.id === id) s.nextUp = null;
         s.queue = s.queue.filter((q) => q.id !== id);
         if (s.current && s.current.id === id) s.current = null;
-        ensurePlayable(s, this.uploaded());
+        ensurePlayable(s, this.uploaded(), this.playMusic());
         await this.save();
         return json({ ok: true });
       }
 
       if (path === '/api/storage' && method === 'GET') {
         const row = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files').toArray()[0];
-        return json({ bytes: row.bytes, files: row.files, budget: STORAGE_BUDGET, databaseSize: this.sql.databaseSize });
+        const trash = this.sql.exec('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM trash').one();
+        const pending = this.sql.exec('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM uploads').one();
+        return json({ bytes: row.bytes, files: row.files, budget: STORAGE_BUDGET, used: this.storageUsed(), pendingUploads: pending.n, pendingBytes: pending.b, trashBytes: trash.b, databaseSize: this.sql.databaseSize });
       }
 
       return errorJson('Not found', 404);
@@ -716,7 +893,8 @@ export default {
         if (request.headers.get('if-none-match') === page.etag) return new Response(null, { status: 304 });
         const body = page.base64 ? Uint8Array.from(atob(page.base64), (c) => c.charCodeAt(0)) : page.body;
         const headers = { 'content-type': page.type, etag: page.etag, 'cache-control': 'public, max-age=0, must-revalidate', ...CORS };
-        if (page.base64) headers['content-disposition'] = 'attachment; filename="' + path.split('/').pop() + '"';
+        if (page.download) headers['content-disposition'] = 'attachment; filename="' + path.split('/').pop() + '"';
+        if (page.base64 && !page.download) headers['cache-control'] = 'public, max-age=86400';
         return new Response(method === 'HEAD' ? null : body, { headers });
       }
     }

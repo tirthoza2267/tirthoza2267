@@ -34,9 +34,8 @@ const swap = (from, to) => {
   if (!html.includes(from)) throw new Error('index.html changed; update build-tizen.mjs: ' + from);
   html = html.replace(from, to);
 };
-swap('<link rel="stylesheet" href="/tv.css">', '<link rel="stylesheet" href="tv.css">');
 swap(
-  '<script src="/tv.js"></script>',
+  '<script src="tv.js"></script>',
   [
     '<script src="$WEBAPIS/webapis/webapis.js"></script>', // Samsung product info + screensaver APIs
     '<script src="config.js"></script>',
@@ -46,6 +45,12 @@ swap(
 
 const config = `window.MANI_CONFIG = { server: ${JSON.stringify(server)}, builtAt: ${JSON.stringify(new Date().toISOString())} };\n`;
 
+const brandDir = join(root, 'public', 'brand');
+const brandFiles = [];
+for (const f of ['fonts/cormorant-500.woff2', 'fonts/cormorant-600.woff2', 'fonts/inter-400.woff2', 'fonts/inter-600.woff2', 'fonts/OFL-LICENSES.txt', 'logo.png']) {
+  try { brandFiles.push(['brand/' + f, readFileSync(join(brandDir, f))]); } catch (e) { if (f !== 'logo.png') throw e; }
+}
+
 const files = [
   ['config.xml', readFileSync(join(root, 'tizen', 'config.xml'))],
   ['icon.png', readFileSync(join(root, 'tizen', 'icon.png'))],
@@ -54,6 +59,7 @@ const files = [
   ['loader.js', readFileSync(join(root, 'tizen', 'loader.js'))],
   ['tv.js', readFileSync(join(root, 'public', 'tv.js'))],
   ['tv.css', readFileSync(join(root, 'public', 'tv.css'))],
+  ...brandFiles,
 ];
 
 // ---- minimal zip writer (deflate, no zip64; the package is a few hundred KB)
