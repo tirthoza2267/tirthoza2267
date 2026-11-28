@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Salon Remote">
-<meta name="theme-color" content="#2a1433">
+<meta name="theme-color" content="#d6147f">
 <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
 <link rel="icon" href="/brand/apple-touch-icon.png">
 <title>Mani Salon Remote</title>
@@ -14,6 +14,7 @@
 <body>
   <section id="login" class="login" hidden>
     <form id="login-form" class="card login-card">
+      <img class="login-logo" src="/brand/logo.png" alt="Mani Eyebrow Threading &amp; Waxing" onerror="this.remove()">
       <h1>Mani Salon TV</h1>
       <p class="muted">Remote control</p>
       <label for="password">Password</label>
@@ -25,7 +26,8 @@
 
   <main id="app" hidden>
     <header class="top">
-      <div>
+      <div class="brand-wrap">
+        <img class="brand-logo" src="/brand/logo.png" alt="" onerror="this.remove()">
         <div class="brand">Mani Salon TV</div>
         <div id="tv-status" class="tv-status"><span class="dot"></span><span id="tv-status-text">Checking TV…</span></div>
       </div>

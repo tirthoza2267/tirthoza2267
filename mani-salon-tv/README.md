@@ -289,36 +289,31 @@ highlighted and you press **OK**.
 
 ## 7. Your logo as the app icon and on the TV
 
-The app is already fully branded with a "Mani / SALON" wordmark (ivory serif over gold
-letter-spaced caps, on deep plum with a fine champagne ring). Adding your real logo replaces the
-wordmark everywhere:
+The app uses the salon's own logo ("Mani Eyebrow Threading & Waxing", taken from the website and
+cut out of its white box) and the salon's colours: hot pink, black and white, with the pink
+sunburst rays from the promo's offer slides.
 
-| Where | Size | Made from your logo |
+| Where | Size | Design |
 |---|---|---|
-| Samsung Smart Hub app icon | 512 × 512 | logo centred in the gold ring, soft shadow |
+| Samsung Smart Hub app icon | 512 × 512 | logo across a pink sunburst |
 | iPhone home-screen icon for the remote | 180 × 180 | same design |
-| TV splash screen (shown for a moment at start-up) | up to 900 px | your logo on the plum background |
+| TV splash screen (a moment at start-up) | 1280 × 720 background, logo up to 1200 px | logo on the pink sunburst |
+| "Press OK" card, phone remote header and login | — | logo, brand pink accents |
 
-1. Export your logo as a **PNG with a transparent background**, at least 800 px wide. A wide
-   logo, a square logo and a round badge all work; empty margins are trimmed automatically.
-2. Save it as `mani-salon-tv/tizen/logo.png` (on GitHub: open that folder, **Add file → Upload
-   files**), or send it to me and I'll add it.
-3. Run `python3 scripts/make-brand.py`, then deploy (section 2.2).
-4. **Reinstall** the TV app (section 4.2). Smart Hub only refreshes an app icon on reinstall;
-   the splash screen and everything else update on their own.
-
-Colours and fonts are in `scripts/make-brand.py` (icons) and `public/tv.css` (TV screen). Fonts
-are Cormorant Garamond and Inter (both SIL Open Font License, bundled in the app, so the TV never
-needs the internet to draw them).
+The logo file is `tizen/logo.png`. To change it, replace that file with a PNG (transparent
+background is best), run `python3 scripts/make-brand.py`, deploy (section 2.2), and **reinstall**
+the TV app (section 4.2). Smart Hub only refreshes an app icon on reinstall; the splash screen and
+everything else update on their own. Colours are at the top of `scripts/make-brand.py` (icons and
+splash background) and in `public/tv.css` (TV screen).
 
 ### What the TV looks like
 
-* **Start-up:** a plum splash with the logo and three softly pulsing dots, for a second or two,
-  until the promo is on screen. It fades out; it never stays more than 25 seconds.
+* **Start-up:** the logo on the pink sunburst with three pulsing dots, for a second or two, until
+  the promo is on screen. It fades out; it never stays more than 25 seconds.
 * **Normal operation:** the promo video **fullscreen with nothing on top of it**.
-* **Song name:** when a song starts, a slim tag with the title, artist and a small gold
-  equaliser fades in at the bottom-left for about 9 seconds, then disappears. On the phone
-  (**TV & Uploads → Song name on TV**) choose **Off**, **Briefly** (default) or **Always**.
+* **Song name:** when a song starts, a slim black tag with a pink edge, the title, artist and a
+  small pink equaliser fades in at the bottom-left for about 9 seconds, then disappears. On the
+  phone (**TV & Uploads → Song name on TV**) choose **Off**, **Briefly** (default) or **Always**.
 * **No controls, no cursor, no clock.** Diagnostics appear only if someone presses **Up** on the
   TV remote.
 

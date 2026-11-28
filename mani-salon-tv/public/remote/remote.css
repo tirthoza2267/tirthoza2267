@@ -1,12 +1,12 @@
 :root {
-  --bg: #f7f1f4;
+  --bg: #fdf2f7;
   --card: #ffffff;
-  --text: #24131f;
-  --muted: #7d6a76;
-  --line: #eadde4;
-  --accent: #8e3b6b;
+  --text: #1a1016;
+  --muted: #7a5d6c;
+  --line: #f3d9e6;
+  --accent: #d6147f;
   --accent-text: #ffffff;
-  --soft: #f4e6ee;
+  --soft: #fbe4ef;
   --ok: #2f8f57;
   --bad: #c2413b;
   --warn-bg: #fff3d6;
@@ -14,14 +14,14 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #160c14;
-    --card: #231520;
-    --text: #f6eaf1;
-    --muted: #b49dab;
-    --line: #3a2635;
-    --accent: #e08ab8;
-    --accent-text: #1c0d17;
-    --soft: #33202e;
+    --bg: #120a0f;
+    --card: #1e1219;
+    --text: #fbeef5;
+    --muted: #c39bb0;
+    --line: #3a2231;
+    --accent: #ff4fa3;
+    --accent-text: #1a0610;
+    --soft: #321b28;
     --warn-bg: #3d300f;
     --warn-text: #ffe1a1;
   }
@@ -151,3 +151,9 @@ input[type=file] { width: 100%; margin-top: 8px; }
 .upload-list .a.err { color: var(--bad); }
 .upload-list .a.ok { color: var(--ok); }
 .storage-text { font-weight: 700; margin: 8px 0 2px; }
+
+/* brand logo */
+.brand-logo { display: block; height: 34px; width: auto; margin-bottom: 2px; }
+.login-logo { display: block; width: 100%; max-width: 300px; margin: 0 auto 14px; }
+.login-card h1 { text-align: center; }
+.login-card > p.muted { text-align: center; }

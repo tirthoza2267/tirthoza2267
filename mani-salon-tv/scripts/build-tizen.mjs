@@ -47,8 +47,8 @@ const config = `window.MANI_CONFIG = { server: ${JSON.stringify(server)}, builtA
 
 const brandDir = join(root, 'public', 'brand');
 const brandFiles = [];
-for (const f of ['fonts/cormorant-500.woff2', 'fonts/cormorant-600.woff2', 'fonts/inter-400.woff2', 'fonts/inter-600.woff2', 'fonts/OFL-LICENSES.txt', 'logo.png']) {
-  try { brandFiles.push(['brand/' + f, readFileSync(join(brandDir, f))]); } catch (e) { if (f !== 'logo.png') throw e; }
+for (const f of ['fonts/cormorant-500.woff2', 'fonts/cormorant-600.woff2', 'fonts/inter-400.woff2', 'fonts/inter-600.woff2', 'fonts/OFL-LICENSES.txt', 'logo.png', 'splash-bg.jpg']) {
+  try { brandFiles.push(['brand/' + f, readFileSync(join(brandDir, f))]); } catch (e) { if (f !== 'logo.png' && f !== 'splash-bg.jpg') throw e; }
 }
 
 const files = [

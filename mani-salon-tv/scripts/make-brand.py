@@ -4,7 +4,8 @@
 From the salon logo (tizen/logo.png, any size, transparent PNG works best) this makes:
   tizen/icon.png                     512x512  Samsung Smart Hub app icon
   public/brand/apple-touch-icon.png  180x180  iPhone home-screen icon for the remote
-  public/brand/logo.png              <=900 px wide, transparent: shown on the TV splash screen
+  public/brand/logo.png              <=1200 px wide, transparent: shown on the TV splash screen
+  public/brand/splash-bg.jpg         1280x720 pink sunburst behind the splash logo
 
 Without a logo it draws an elegant "Mani / SALON" wordmark instead, so the app always has a
 finished look. Re-run after changing the logo:  python3 scripts/make-brand.py
@@ -18,30 +19,51 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FONTS = os.path.join(ROOT, "scripts", "brand-fonts")
 LOGO = os.path.join(ROOT, "tizen", "logo.png")
 
-PLUM_CENTER = (74, 33, 78)     # #4a214e
-PLUM_EDGE = (24, 9, 27)        # #18091b
-GOLD = (222, 190, 140)         # champagne
-GOLD_DIM = (222, 190, 140, 90)
-IVORY = (250, 244, 238)
+# Salon brand (from the logo and website): hot pink, black, white.
+PINK_CENTER = (255, 61, 154)   # #ff3d9a
+PINK_EDGE = (200, 14, 116)     # #c80e74
+RAY = (255, 255, 255, 30)      # sunburst rays, like the promo's "special" slides
+WHITE = (255, 255, 255)
+BLACK = (17, 17, 17)
+GOLD = WHITE                   # kept for the wordmark fallback
+IVORY = WHITE
 
 
 def font(name, size):
     return ImageFont.truetype(os.path.join(FONTS, name), size)
 
 
-def background(size):
-    """Radial plum gradient with a soft vignette."""
-    w = h = size
-    img = Image.new("RGB", (w, h), PLUM_EDGE)
+def background(w, h=None, rays=24):
+    """Hot-pink radial gradient with soft sunburst rays (as on the promo's offer slides)."""
+    h = h or w
+    img = Image.new("RGB", (w, h), PINK_EDGE)
     px = img.load()
-    cx, cy = w * 0.5, h * 0.42
-    maxd = math.hypot(w, h) * 0.62
+    cx, cy = w * 0.5, h * 0.5
+    maxd = math.hypot(w, h) * 0.55
     for y in range(h):
         for x in range(w):
             t = min(1.0, math.hypot(x - cx, y - cy) / maxd)
             t = t * t * (3 - 2 * t)  # smoothstep
-            px[x, y] = tuple(int(PLUM_CENTER[i] * (1 - t) + PLUM_EDGE[i] * t) for i in range(3))
-    return img.convert("RGBA")
+            px[x, y] = tuple(int(PINK_CENTER[i] * (1 - t) + PINK_EDGE[i] * t) for i in range(3))
+    img = img.convert("RGBA")
+    # rays: alternating wedges, drawn large then down-sampled for smooth edges
+    S = 2
+    layer = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    R = math.hypot(w, h) * S
+    for k in range(rays):
+        a0 = 2 * math.pi * k / rays
+        a1 = a0 + math.pi / rays
+        d.polygon([(cx * S, cy * S), (cx * S + R * math.cos(a0), cy * S + R * math.sin(a0)), (cx * S + R * math.cos(a1), cy * S + R * math.sin(a1))], fill=RAY)
+    layer = layer.resize((w, h), Image.LANCZOS)
+    img.alpha_composite(layer)
+    # soft white glow in the centre so the black-outlined logo pops
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    r = min(w, h) * 0.36
+    gd.ellipse([cx - r * 1.6, cy - r, cx + r * 1.6, cy + r], fill=(255, 255, 255, 70))
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(min(w, h) * 0.12)))
+    return img
 
 
 def ring(img, inset, width, color):
@@ -91,9 +113,8 @@ def place_logo(canvas, logo, box_frac):
 
 def icon(size, logo):
     img = background(size)
-    ring(img, int(size * 0.075), max(2, size // 150), GOLD_DIM)
     if logo is not None:
-        place_logo(img, logo, 0.62)
+        place_logo(img, logo, 0.90)  # wide logo: use nearly the full width of the tile
     else:
         img.alpha_composite(wordmark(size))
     return img
@@ -114,9 +135,10 @@ def main():
     icon(512, logo).convert("RGB").save(os.path.join(ROOT, "tizen", "icon.png"), optimize=True)
     icon(180, logo).convert("RGB").save(os.path.join(ROOT, "public", "brand", "apple-touch-icon.png"), optimize=True)
     out_logo = os.path.join(ROOT, "public", "brand", "logo.png")
+    background(1280, 720, rays=28).convert("RGB").save(os.path.join(ROOT, "public", "brand", "splash-bg.jpg"), quality=86, optimize=True, progressive=False)
     if logo is not None:
         lg = logo.copy()
-        lg.thumbnail((900, 900), Image.LANCZOS)
+        lg.thumbnail((1200, 1200), Image.LANCZOS)
         lg.save(out_logo, optimize=True)
     elif os.path.exists(out_logo):
         os.remove(out_logo)  # the TV splash falls back to the typeset wordmark
