@@ -1,42 +1,44 @@
-// Mani Salon TV — Cloudflare Worker (API + media streaming).
+// Mani Salon TV — Cloudflare Worker + Durable Object (API, state, media storage/streaming).
 //
-// Static pages (TV player at "/", phone remote at "/remote/") are served by Workers
-// Static Assets for free and never reach this code. This Worker only handles:
-//   /api/*    JSON API (TV polling, phone remote control, uploads)
-//   /media/*  R2 objects streamed with HTTP Range support (needed by TV video/audio decoders)
+// Everything runs on the Workers FREE plan with no payment method:
+//   * Pages (TV player "/", phone remote "/remote/") are embedded in the Worker (src/static.generated.js).
+//   * One Durable Object ("salon") holds the playlist state in memory + SQLite, and stores every
+//     uploaded song / video / image as 1 MB chunks in its SQLite storage (5 GB free).
+//   * /media/* streams those chunks with HTTP Range support (TV decoders need it).
+// No R2, no KV, no database server: nothing to pay for and nothing to keep running.
 //
-// All shared state lives in ONE small JSON object in R2 ("sys/state.json"). There is no
-// database and no always-on server: the TV polls, the phone writes, R2 is the source of truth.
-//
-// Command guard (idea borrowed from RiffPlayer Connect's songId check, not its code): every
-// track the TV is told to play carries a play number `n`. The TV reports "ended n"; the server
-// only advances if n is still current, so a stale or duplicate report can never skip a song.
+// Command guard (idea from RiffPlayer Connect's songId check, no code copied): every track the
+// TV is told to play carries a play number `n`. The TV reports "ended n"; the server only
+// advances if n is still current, so a stale or duplicate report can never skip a song.
 
-const STATE_KEY = 'sys/state.json';
-const LIBRARY_KEY = 'sys/library.json';
-const TV_KEY = 'sys/tv.json';
+import { DurableObject } from 'cloudflare:workers';
+import STATIC from './static.generated.js';
+
 const TOKEN_DAYS = 90;
 const MAX_HISTORY = 30;
 const MAX_QUEUE = 200;
+const MAX_LIVE_URL = 500;
+const CHUNK = 1024 * 1024; // 1 MB per SQLite row (row limit is 2 MB)
+const MAX_UPLOAD = 60 * 1024 * 1024;
 
 const KINDS = {
   music: { prefix: 'music/', exts: ['mp3', 'm4a', 'aac'] },
   video: { prefix: 'video/', exts: ['mp4'] },
   image: { prefix: 'image/', exts: ['jpg', 'jpeg', 'png'] },
 };
-
 const CONTENT_TYPES = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', mp4: 'video/mp4',
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
 };
 
-// Bundled prototype media (served free from static assets, no R2 needed to try it out).
+// Prototype media: uploaded once at deploy time by scripts/deploy.sh (stored like any upload,
+// under the samples/ prefix, so no extra hosting is involved).
 const SAMPLES = [
-  { id: 'sample:track1', kind: 'music', title: 'Sample Track One', artist: 'Prototype', url: '/samples/track1.mp3', sample: true },
-  { id: 'sample:track2', kind: 'music', title: 'Sample Track Two', artist: 'Prototype', url: '/samples/track2.mp3', sample: true },
-  { id: 'sample:promo', kind: 'video', title: 'Sample promo video', url: '/samples/promo.mp4', sample: true },
-  { id: 'sample:image', kind: 'image', title: 'Sample promo image', url: '/samples/slide1.jpg', sample: true },
-];
+  { id: 'samples/track1.mp3', kind: 'music', title: 'Sample Track One', artist: 'Prototype', sample: true },
+  { id: 'samples/track2.mp3', kind: 'music', title: 'Sample Track Two', artist: 'Prototype', sample: true },
+  { id: 'samples/promo.mp4', kind: 'video', title: 'Sample promo video', sample: true },
+  { id: 'samples/slide1.jpg', kind: 'image', title: 'Sample promo image', sample: true },
+].map((s) => ({ ...s, url: mediaUrl(s.id) }));
 
 function defaultState() {
   return {
@@ -48,9 +50,14 @@ function defaultState() {
     includeSamples: true,
     showNowPlaying: true,
     display: 'video', // 'video' | 'image'
-    video: { id: 'sample:promo', url: '/samples/promo.mp4', title: 'Sample promo video' },
-    image: { id: 'sample:image', url: '/samples/slide1.jpg', title: 'Sample promo image' },
+    video: null, // { id, url, title }  (ensurePlayable picks one)
+    image: null,
     current: null, // { n, id, title, artist, url }
+    // External audio source (internet radio / direct stream URL). While set, the TV plays it
+    // instead of the playlist; when cleared or it fails, the playlist resumes.
+    live: null, // { n, url, title, startedAt }
+    liveError: null,
+    liveStreams: [], // saved stations: [{ id, title, url }]
     queue: [], // [{ qid, id, title, artist, url }]
     history: [], // track ids, most recent last
     cmd: { seq: 0, type: '' }, // one-shot TV commands: 'restart' | 'reload'
@@ -60,41 +67,37 @@ function defaultState() {
 
 // ---------------------------------------------------------------- helpers
 
-function json(data, status = 200, extra = {}) {
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
+  'access-control-allow-headers': 'content-type, authorization, range',
+  'access-control-expose-headers': 'content-range, content-length, accept-ranges',
+};
+
+function json(data, status = 200) {
+  // CORS "*" is safe: auth is a Bearer token, never a cookie. The installed Tizen app loads
+  // its pages from the app package, so its requests are cross-origin.
   return new Response(JSON.stringify(data), {
     status,
-    // CORS "*" is safe here: auth uses a Bearer token, never cookies. Needed by the installed
-    // Tizen app, whose pages are loaded from the app package rather than this domain.
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'access-control-allow-origin': '*',
-      ...extra,
-    },
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...CORS },
   });
 }
-
-function errorJson(message, status = 400) {
-  return json({ error: message }, status);
-}
+const errorJson = (message, status = 400) => json({ error: message }, status);
 
 function extOf(name) {
   const m = /\.([a-z0-9]+)$/i.exec(name || '');
   return m ? m[1].toLowerCase() : '';
 }
-
 function mediaUrl(key) {
   return '/media/' + key.split('/').map(encodeURIComponent).join('/');
 }
-
-// "Artist - Title.mp3" -> { artist, title }; anything else -> { title: filename }
+// "Artist - Title.mp3" -> { artist, title }
 function parseName(filename) {
   const base = filename.replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim();
   const i = base.indexOf(' - ');
   if (i > 0) return { artist: base.slice(0, i).trim(), title: base.slice(i + 3).trim() };
   return { artist: '', title: base };
 }
-
 function sanitizeFilename(name) {
   return String(name || '')
     .replace(/[\\/]+/g, ' ')
@@ -103,90 +106,10 @@ function sanitizeFilename(name) {
     .trim()
     .slice(0, 150);
 }
+const trackRef = (item) => ({ id: item.id, title: item.title, artist: item.artist || '', url: item.url });
+const isHttpUrl = (u) => /^https?:\/\/\S+$/i.test(u) && u.length <= MAX_LIVE_URL;
 
-function trackRef(item) {
-  return { id: item.id, title: item.title, artist: item.artist || '', url: item.url };
-}
-
-// ---------------------------------------------------------------- R2 JSON storage
-
-async function readJson(env, key) {
-  const obj = await env.MEDIA.get(key);
-  if (!obj) return { data: null, etag: null };
-  return { data: await obj.json(), etag: obj.etag };
-}
-
-async function getState(env) {
-  const { data, etag } = await readJson(env, STATE_KEY);
-  return { state: data ? { ...defaultState(), ...data } : defaultState(), etag };
-}
-
-// Read-modify-write with optimistic concurrency (R2 conditional put), so a TV report and a
-// phone command arriving at the same moment cannot overwrite each other.
-async function updateState(env, mutate) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const { state, etag } = await getState(env);
-    const result = await mutate(state);
-    if (result === false) return state; // no change
-    state.rev = (state.rev || 0) + 1;
-    state.updatedAt = Date.now();
-    const opts = { httpMetadata: { contentType: 'application/json' } };
-    if (etag) opts.onlyIf = { etagMatches: etag }; // very first write is unconditional
-    const put = await env.MEDIA.put(STATE_KEY, JSON.stringify(state), opts);
-    if (put) return state;
-  }
-  throw new Error('State is busy, please try again');
-}
-
-async function getLibrary(env) {
-  const { data } = await readJson(env, LIBRARY_KEY);
-  if (data && Array.isArray(data.items)) return data.items;
-  return rebuildLibrary(env);
-}
-
-// Listing R2 is a (free-tier-limited) Class A operation, so we only do it after uploads/deletes
-// and cache the result in sys/library.json, which every other request reads instead.
-async function rebuildLibrary(env) {
-  const items = [];
-  for (const kind of Object.keys(KINDS)) {
-    let cursor;
-    do {
-      const page = await env.MEDIA.list({ prefix: KINDS[kind].prefix, cursor, limit: 1000 });
-      for (const o of page.objects) {
-        const file = o.key.slice(KINDS[kind].prefix.length);
-        if (!KINDS[kind].exts.includes(extOf(file))) continue;
-        const meta = o.customMetadata || {};
-        const parsed = parseName(file);
-        items.push({
-          id: o.key,
-          kind,
-          title: meta.title || parsed.title,
-          artist: meta.artist || parsed.artist,
-          url: mediaUrl(o.key),
-          size: o.size,
-          uploaded: o.uploaded ? new Date(o.uploaded).getTime() : 0,
-        });
-      }
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
-  }
-  items.sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title));
-  await env.MEDIA.put(LIBRARY_KEY, JSON.stringify({ items, builtAt: Date.now() }), {
-    httpMetadata: { contentType: 'application/json' },
-  });
-  return items;
-}
-
-function fullLibrary(state, uploaded) {
-  const samples = SAMPLES.filter((s) => s.kind !== 'music' || state.includeSamples);
-  return uploaded.concat(samples);
-}
-
-function musicOf(state, uploaded) {
-  return fullLibrary(state, uploaded).filter((i) => i.kind === 'music');
-}
-
-// ---------------------------------------------------------------- playlist logic
+// ---------------------------------------------------------------- playlist logic (pure)
 
 function setCurrent(state, item) {
   if (state.current && state.current.id) {
@@ -198,17 +121,12 @@ function setCurrent(state, item) {
 }
 
 function pickNext(state, music) {
-  if (state.queue.length) {
-    const q = state.queue.shift();
-    return q;
-  }
+  if (state.queue.length) return state.queue.shift();
   if (!music.length) return null;
   if (state.shuffle) {
-    // Avoid repeating recently played songs (as many as the library allows).
     const avoid = new Set(state.history.slice(-Math.min(10, music.length - 1)));
     if (state.current) avoid.add(state.current.id);
     let pool = music.filter((m) => !avoid.has(m.id));
-    // Fall back to "anything except the current song", and only then to the whole library.
     if (!pool.length) pool = music.filter((m) => !state.current || m.id !== state.current.id);
     if (!pool.length) pool = music;
     return pool[Math.floor(Math.random() * pool.length)];
@@ -217,32 +135,26 @@ function pickNext(state, music) {
   return music[(idx + 1) % music.length];
 }
 
-function advance(state, music) {
-  setCurrent(state, pickNext(state, music));
+const advance = (state, music) => setCurrent(state, pickNext(state, music));
+
+function fullLibrary(state, uploaded) {
+  return uploaded.concat(SAMPLES.filter((s) => s.kind !== 'music' || state.includeSamples));
 }
 
-// Make sure there is always something to play and the promo video/image still exist.
+// Always have a song, a promo video and an image selected when any exist.
 function ensurePlayable(state, uploaded) {
-  let changed = false;
   const lib = fullLibrary(state, uploaded);
   const music = lib.filter((i) => i.kind === 'music');
-  if (!state.current) {
-    if (music.length) {
-      advance(state, music);
-      changed = true;
-    }
-  }
+  if (!state.current && music.length) advance(state, music);
   for (const kind of ['video', 'image']) {
     if (!state[kind] || !lib.some((i) => i.id === state[kind].id)) {
       const first = lib.find((i) => i.kind === kind && !i.sample) || lib.find((i) => i.kind === kind);
       state[kind] = first ? { id: first.id, url: first.url, title: first.title } : null;
-      changed = true;
     }
   }
-  return changed;
 }
 
-// What the TV needs — kept small because the TV polls it every few seconds.
+// What the TV polls every few seconds: small on purpose.
 function tvView(state) {
   return {
     rev: state.rev,
@@ -253,40 +165,143 @@ function tvView(state) {
     video: state.video,
     image: state.image,
     current: state.current,
+    live: state.live,
     upNext: state.queue[0] ? { title: state.queue[0].title, artist: state.queue[0].artist } : null,
     cmd: state.cmd,
     serverTime: Date.now(),
   };
 }
 
+// Returns false when nothing changed.
+function applyControl(s, body, lib) {
+  const action = body && body.action;
+  const music = lib.filter((i) => i.kind === 'music');
+  const find = (id) => lib.find((i) => i.id === id);
+  switch (action) {
+    case 'play': s.playing = true; break;
+    case 'pause': s.playing = false; break;
+    case 'toggle': s.playing = !s.playing; break;
+    case 'next': advance(s, music); s.playing = true; break;
+    case 'prev': {
+      const prevId = s.history.pop();
+      const prev = prevId && find(prevId);
+      if (prev) {
+        s.playSeq++;
+        s.current = { n: s.playSeq, ...trackRef(prev) };
+      } else {
+        s.cmd = { seq: s.cmd.seq + 1, type: 'restart' };
+      }
+      s.playing = true;
+      break;
+    }
+    case 'restart': s.cmd = { seq: s.cmd.seq + 1, type: 'restart' }; break;
+    case 'reloadTv': s.cmd = { seq: s.cmd.seq + 1, type: 'reload' }; break;
+    case 'volume': {
+      const v = Number(body.value);
+      if (!(v >= 0 && v <= 1)) throw new Error('Volume must be 0..1');
+      s.volume = Math.round(v * 100) / 100;
+      break;
+    }
+    case 'playNow': {
+      const t = find(body.id);
+      if (!t || t.kind !== 'music') throw new Error('Song not found');
+      setCurrent(s, t);
+      s.playing = true;
+      break;
+    }
+    case 'enqueue':
+    case 'playNext': {
+      const t = find(body.id);
+      if (!t || t.kind !== 'music') throw new Error('Song not found');
+      if (s.queue.length >= MAX_QUEUE) throw new Error('Queue is full');
+      const q = { qid: crypto.randomUUID().slice(0, 8), ...trackRef(t) };
+      if (action === 'playNext') s.queue.unshift(q); else s.queue.push(q);
+      break;
+    }
+    case 'dequeue': {
+      const before = s.queue.length;
+      s.queue = s.queue.filter((q) => q.qid !== body.qid);
+      if (s.queue.length === before) return false;
+      break;
+    }
+    case 'moveUp': {
+      const i = s.queue.findIndex((q) => q.qid === body.qid);
+      if (i <= 0) return false;
+      const [q] = s.queue.splice(i, 1);
+      s.queue.splice(i - 1, 0, q);
+      break;
+    }
+    case 'clearQueue': s.queue = []; break;
+    case 'liveStart': {
+      const url = String(body.url || '').trim();
+      if (!isHttpUrl(url)) throw new Error('Enter a direct audio stream address starting with http:// or https://');
+      s.playSeq = (s.playSeq || 0) + 1;
+      s.live = { n: s.playSeq, url, title: String(body.title || '').trim().slice(0, 80) || url.replace(/^https?:\/\//, '').slice(0, 60), startedAt: Date.now() };
+      s.liveError = null;
+      s.playing = true;
+      break;
+    }
+    case 'liveStop': {
+      if (!s.live) return false;
+      s.live = null;
+      s.playing = true; // playlist resumes
+      break;
+    }
+    case 'liveSave': {
+      const url = String(body.url || '').trim();
+      const title = String(body.title || '').trim().slice(0, 80);
+      if (!isHttpUrl(url) || !title) throw new Error('A station needs a name and an http(s) address');
+      s.liveStreams = (s.liveStreams || []).filter((l) => l.url !== url).slice(-29);
+      s.liveStreams.push({ id: crypto.randomUUID().slice(0, 8), title, url });
+      break;
+    }
+    case 'liveForget': {
+      const before = (s.liveStreams || []).length;
+      s.liveStreams = (s.liveStreams || []).filter((l) => l.id !== body.id);
+      if (s.liveStreams.length === before) return false;
+      break;
+    }
+    case 'shuffle': s.shuffle = !!body.value; break;
+    case 'includeSamples': s.includeSamples = !!body.value; break;
+    case 'showNowPlaying': s.showNowPlaying = !!body.value; break;
+    case 'display':
+      if (body.value !== 'video' && body.value !== 'image') throw new Error('Bad display mode');
+      s.display = body.value;
+      break;
+    case 'setVideo':
+    case 'setImage': {
+      const kind = action === 'setVideo' ? 'video' : 'image';
+      const t = find(body.id);
+      if (!t || t.kind !== kind) throw new Error('Not found');
+      s[kind] = { id: t.id, url: t.url, title: t.title };
+      break;
+    }
+    default:
+      throw new Error('Unknown action');
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------- auth
 
 const enc = new TextEncoder();
-
 async function hmacHex(secret, message) {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-
 function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-
-// Token = "<expiryMs>.<hmac>". Signed with the password itself (plus an optional extra secret),
-// so changing REMOTE_PASSWORD instantly logs out every phone.
-function signingSecret(env) {
-  return 'mani-salon-tv:' + env.REMOTE_PASSWORD + ':' + (env.SESSION_SECRET || '');
-}
-
+// Token = "<expiryMs>.<hmac>", signed with the password: changing the password logs every phone out.
+const signingSecret = (env) => 'mani-salon-tv:' + env.REMOTE_PASSWORD + ':' + (env.SESSION_SECRET || '');
 async function makeToken(env) {
   const exp = String(Date.now() + TOKEN_DAYS * 864e5);
   return exp + '.' + (await hmacHex(signingSecret(env), exp));
 }
-
 async function isAuthed(request, env) {
   if (!env.REMOTE_PASSWORD) return false;
   const h = request.headers.get('authorization') || '';
@@ -296,223 +311,176 @@ async function isAuthed(request, env) {
   return timingSafeEqualStr(sig, await hmacHex(signingSecret(env), exp));
 }
 
-// ---------------------------------------------------------------- media streaming
+// ---------------------------------------------------------------- Durable Object
 
-async function serveMedia(request, env, key) {
-  const prefixOk = Object.values(KINDS).some((k) => key.startsWith(k.prefix));
-  if (!prefixOk || key.includes('..')) return new Response('Not found', { status: 404 });
-
-  const headers = new Headers();
-  headers.set('accept-ranges', 'bytes');
-  headers.set('cache-control', 'public, max-age=86400');
-  headers.set('access-control-allow-origin', '*');
-
-  if (request.method === 'HEAD') {
-    const head = await env.MEDIA.head(key);
-    if (!head) return new Response(null, { status: 404 });
-    head.writeHttpMetadata(headers);
-    headers.set('etag', head.httpEtag);
-    headers.set('content-length', String(head.size));
-    return new Response(null, { status: 200, headers });
-  }
-
-  let obj;
-  try {
-    obj = await env.MEDIA.get(key, { range: request.headers, onlyIf: request.headers });
-  } catch (e) {
-    const head = await env.MEDIA.head(key);
-    return new Response('Range not satisfiable', {
-      status: 416,
-      headers: { 'content-range': 'bytes */' + (head ? head.size : 0) },
+export class Salon extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS files (
+        key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '',
+        type TEXT NOT NULL, size INTEGER NOT NULL, uploaded INTEGER NOT NULL, sample INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS chunks (key TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, idx));
+    `);
+    this.state = null;
+    this.tv = null; // last heartbeat, memory only (repopulated by the TV every 30 s)
+    ctx.blockConcurrencyWhile(async () => {
+      const saved = await ctx.storage.get('state');
+      this.state = saved ? { ...defaultState(), ...saved } : defaultState();
+      ensurePlayable(this.state, this.uploaded());
     });
   }
-  if (!obj) return new Response('Not found', { status: 404 });
-  obj.writeHttpMetadata(headers);
-  headers.set('etag', obj.httpEtag);
-  if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
 
-  const size = obj.size;
-  const r = obj.range;
-  if (r && request.headers.has('range')) {
-    let start, end;
-    if ('suffix' in r && r.suffix !== undefined) {
-      start = Math.max(0, size - r.suffix);
-      end = size - 1;
-    } else {
-      start = r.offset || 0;
-      end = r.length !== undefined ? start + r.length - 1 : size - 1;
-    }
-    headers.set('content-range', `bytes ${start}-${end}/${size}`);
-    headers.set('content-length', String(end - start + 1));
-    return new Response(obj.body, { status: 206, headers });
+  // ---- library
+
+  uploaded() {
+    const rows = this.sql.exec('SELECT key, kind, title, artist, size, uploaded FROM files WHERE sample = 0 ORDER BY artist, title').toArray();
+    return rows.map((r) => ({ id: r.key, kind: r.kind, title: r.title, artist: r.artist, url: mediaUrl(r.key), size: r.size, uploaded: r.uploaded }));
   }
-  headers.set('content-length', String(size));
-  return new Response(obj.body, { status: 200, headers });
-}
+  library() {
+    return fullLibrary(this.state, this.uploaded());
+  }
 
-// ---------------------------------------------------------------- remote control actions
+  async save() {
+    this.state.rev = (this.state.rev || 0) + 1;
+    this.state.updatedAt = Date.now();
+    await this.ctx.storage.put('state', this.state);
+  }
 
-async function control(env, body) {
-  const action = body && body.action;
-  const uploaded = ['next', 'prev', 'playNow', 'enqueue', 'playNext', 'setVideo', 'setImage', 'includeSamples', 'shuffle'].includes(action)
-    ? await getLibrary(env)
-    : [];
-  return updateState(env, (s) => {
-    const lib = fullLibrary(s, uploaded);
-    const music = lib.filter((i) => i.kind === 'music');
-    const find = (id) => lib.find((i) => i.id === id);
-    switch (action) {
-      case 'play': s.playing = true; break;
-      case 'pause': s.playing = false; break;
-      case 'toggle': s.playing = !s.playing; break;
-      case 'next': advance(s, music); s.playing = true; break;
-      case 'prev': {
-        const prevId = s.history.pop();
-        const prev = prevId && find(prevId);
-        if (prev) {
-          s.playSeq++;
-          s.current = { n: s.playSeq, ...trackRef(prev) };
-        } else {
-          s.cmd = { seq: s.cmd.seq + 1, type: 'restart' };
+  // ---- media storage
+
+  async storeFile(request, key, kind, type, sample) {
+    const reader = request.body.getReader();
+    this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
+    let buf = new Uint8Array(CHUNK), fill = 0, idx = 0, size = 0;
+    const flush = () => {
+      this.sql.exec('INSERT INTO chunks (key, idx, data) VALUES (?, ?, ?)', key, idx++, buf.slice(0, fill).buffer);
+      fill = 0;
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let off = 0;
+      while (off < value.length) {
+        const n = Math.min(CHUNK - fill, value.length - off);
+        buf.set(value.subarray(off, off + n), fill);
+        fill += n; off += n; size += n;
+        if (size > MAX_UPLOAD) {
+          this.sql.exec('DELETE FROM chunks WHERE key = ?', key);
+          throw new Error('File is larger than ' + MAX_UPLOAD / 1048576 + ' MB');
         }
-        s.playing = true;
-        break;
+        if (fill === CHUNK) flush();
       }
-      case 'restart': s.cmd = { seq: s.cmd.seq + 1, type: 'restart' }; break;
-      case 'reloadTv': s.cmd = { seq: s.cmd.seq + 1, type: 'reload' }; break;
-      case 'volume': {
-        const v = Number(body.value);
-        if (!(v >= 0 && v <= 1)) throw new Error('Volume must be 0..1');
-        s.volume = Math.round(v * 100) / 100;
-        break;
-      }
-      case 'playNow': {
-        const t = find(body.id);
-        if (!t || t.kind !== 'music') throw new Error('Song not found');
-        setCurrent(s, t);
-        s.playing = true;
-        break;
-      }
-      case 'enqueue':
-      case 'playNext': {
-        const t = find(body.id);
-        if (!t || t.kind !== 'music') throw new Error('Song not found');
-        if (s.queue.length >= MAX_QUEUE) throw new Error('Queue is full');
-        const q = { qid: crypto.randomUUID().slice(0, 8), ...trackRef(t) };
-        if (action === 'playNext') s.queue.unshift(q);
-        else s.queue.push(q);
-        break;
-      }
-      case 'dequeue': {
-        const before = s.queue.length;
-        s.queue = s.queue.filter((q) => q.qid !== body.qid);
-        if (s.queue.length === before) return false;
-        break;
-      }
-      case 'moveUp': {
-        const i = s.queue.findIndex((q) => q.qid === body.qid);
-        if (i <= 0) return false;
-        const [q] = s.queue.splice(i, 1);
-        s.queue.splice(i - 1, 0, q);
-        break;
-      }
-      case 'clearQueue': s.queue = []; break;
-      case 'shuffle': s.shuffle = !!body.value; break;
-      case 'includeSamples': s.includeSamples = !!body.value; ensurePlayable(s, uploaded); break;
-      case 'showNowPlaying': s.showNowPlaying = !!body.value; break;
-      case 'display':
-        if (body.value !== 'video' && body.value !== 'image') throw new Error('Bad display mode');
-        s.display = body.value;
-        break;
-      case 'setVideo':
-      case 'setImage': {
-        const kind = action === 'setVideo' ? 'video' : 'image';
-        const t = find(body.id);
-        if (!t || t.kind !== kind) throw new Error('Not found');
-        s[kind] = { id: t.id, url: t.url, title: t.title };
-        break;
-      }
-      default:
-        throw new Error('Unknown action');
     }
-  });
-}
+    if (fill || size === 0) flush();
+    const parsed = parseName(key.slice(key.indexOf('/') + 1));
+    this.sql.exec(
+      'INSERT OR REPLACE INTO files (key, kind, title, artist, type, size, uploaded, sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      key, kind, parsed.title, parsed.artist, type, size, Date.now(), sample ? 1 : 0,
+    );
+    return size;
+  }
 
-// ---------------------------------------------------------------- router
+  serveMedia(request, key) {
+    const file = this.sql.exec('SELECT type, size FROM files WHERE key = ?', key).toArray()[0];
+    if (!file) return new Response('Not found', { status: 404, headers: CORS });
+    const size = file.size;
+    const headers = new Headers({ 'content-type': file.type, 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=86400', ...CORS });
+    let start = 0, end = size - 1, status = 200;
+    const range = request.headers.get('range');
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!m || (m[1] === '' && m[2] === '')) return new Response('Bad range', { status: 416, headers: { 'content-range': 'bytes */' + size } });
+      if (m[1] === '') { start = Math.max(0, size - Number(m[2])); }
+      else { start = Number(m[1]); if (m[2] !== '') end = Math.min(end, Number(m[2])); }
+      if (start > end || start >= size) return new Response('Range not satisfiable', { status: 416, headers: { 'content-range': 'bytes */' + size } });
+      status = 206;
+      headers.set('content-range', `bytes ${start}-${end}/${size}`);
+    }
+    headers.set('content-length', String(end - start + 1));
+    if (request.method === 'HEAD' || size === 0) return new Response(null, { status, headers });
 
-export default {
-  async fetch(request, env) {
+    // Stream one chunk at a time so even a 60 MB video never sits in memory.
+    const sql = this.sql;
+    let idx = Math.floor(start / CHUNK), pos = start;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (pos > end) { controller.close(); return; }
+        const row = sql.exec('SELECT data FROM chunks WHERE key = ? AND idx = ?', key, idx).toArray()[0];
+        if (!row) { controller.error(new Error('missing chunk')); return; }
+        const data = new Uint8Array(row.data);
+        const from = pos - idx * CHUNK;
+        const to = Math.min(data.length, end - idx * CHUNK + 1);
+        controller.enqueue(data.slice(from, to));
+        pos += to - from;
+        idx++;
+      },
+    });
+    return new Response(body, { status, headers });
+  }
+
+  // ---- request handling (the Worker forwards /api/* and /media/* here)
+
+  async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-
-    if (method === 'OPTIONS') {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          'access-control-allow-origin': '*',
-          'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
-          'access-control-allow-headers': 'content-type, authorization, range',
-          'access-control-max-age': '86400',
-        },
-      });
-    }
+    const env = this.env;
+    const s = this.state;
 
     try {
       if (path.startsWith('/media/') && (method === 'GET' || method === 'HEAD')) {
         const key = path.slice(7).split('/').map(decodeURIComponent).join('/');
-        return serveMedia(request, env, key);
+        if (key.includes('..')) return new Response('Not found', { status: 404 });
+        return this.serveMedia(request, key);
       }
 
-      if (!path.startsWith('/api/')) return new Response('Not found', { status: 404 });
-
-      // ---- TV endpoints (public, read-mostly; the TV link must be easy to type on a TV remote)
-      if (path === '/api/tv/state' && method === 'GET') {
-        let { state } = await getState(env);
-        if (!state.current) {
-          const uploaded = await getLibrary(env);
-          state = await updateState(env, (s) => (ensurePlayable(s, uploaded) ? undefined : false));
-        }
-        return json(tvView(state));
-      }
+      // ---- TV endpoints (public: the TV has no login; they only read or report)
+      if (path === '/api/tv/state' && method === 'GET') return json(tvView(s));
 
       if (path === '/api/tv/ended' && method === 'POST') {
         const body = await request.json().catch(() => ({}));
-        const n = Number(body.n);
-        const uploaded = await getLibrary(env);
-        const state = await updateState(env, (s) => {
-          if (!s.current || s.current.n !== n) return false; // stale report: ignore
-          advance(s, musicOf(s, uploaded));
-        });
-        return json(tvView(state));
+        if (s.current && s.current.n === Number(body.n)) {
+          advance(s, this.library().filter((i) => i.kind === 'music'));
+          await this.save();
+        }
+        return json(tvView(s));
+      }
+
+      if (path === '/api/tv/live-failed' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        if (s.live && s.live.n === Number(body.n)) {
+          s.liveError = { at: Date.now(), title: s.live.title, reason: String(body.reason || 'failed').slice(0, 100) };
+          s.live = null;
+          s.playing = true;
+          await this.save();
+        }
+        return json(tvView(s));
       }
 
       if (path === '/api/tv/heartbeat' && method === 'POST') {
-        const body = await request.json().catch(() => ({}));
-        const tv = {
+        const b = await request.json().catch(() => ({}));
+        const p = b.platform && typeof b.platform === 'object' ? b.platform : {};
+        this.tv = {
           at: Date.now(),
-          n: Number(body.n) || 0,
-          position: Number(body.position) || 0,
-          duration: Number(body.duration) || 0,
-          audioPaused: !!body.audioPaused,
-          videoOk: body.videoOk !== false,
-          needsStart: !!body.needsStart,
-          errors: Array.isArray(body.errors) ? body.errors.slice(-5).map((e) => String(e).slice(0, 200)) : [],
+          n: Number(b.n) || 0,
+          position: Number(b.position) || 0,
+          duration: Number(b.duration) || 0,
+          audioPaused: !!b.audioPaused,
+          videoOk: b.videoOk !== false,
+          needsStart: !!b.needsStart,
+          liveN: Number(b.liveN) || 0,
+          livePlaying: !!b.livePlaying,
+          errors: Array.isArray(b.errors) ? b.errors.slice(-5).map((e) => String(e).slice(0, 200)) : [],
           ua: String(request.headers.get('user-agent') || '').slice(0, 200),
-          uptime: Number(body.uptime) || 0,
-          bothPlayingSec: Number(body.bothPlayingSec) || 0,
-          autoplayWorked: !!body.autoplayWorked,
-          platform: body.platform && typeof body.platform === 'object'
-            ? {
-                mode: String(body.platform.mode || '').slice(0, 20),
-                tizen: String(body.platform.tizen || '').slice(0, 20),
-                model: String(body.platform.model || '').slice(0, 40),
-                firmware: String(body.platform.firmware || '').slice(0, 60),
-              }
-            : null,
-          engine: String(body.engine || '').slice(0, 200),
+          uptime: Number(b.uptime) || 0,
+          bothPlayingSec: Number(b.bothPlayingSec) || 0,
+          autoplayWorked: !!b.autoplayWorked,
+          platform: { mode: String(p.mode || '').slice(0, 20), tizen: String(p.tizen || '').slice(0, 20), model: String(p.model || '').slice(0, 40), firmware: String(p.firmware || '').slice(0, 60) },
+          engine: String(b.engine || '').slice(0, 200),
         };
-        await env.MEDIA.put(TV_KEY, JSON.stringify(tv), { httpMetadata: { contentType: 'application/json' } });
         return json({ ok: true });
       }
 
@@ -521,33 +489,25 @@ export default {
         if (!env.REMOTE_PASSWORD) return errorJson('The REMOTE_PASSWORD secret has not been set yet.', 503);
         const body = await request.json().catch(() => ({}));
         if (!timingSafeEqualStr(String(body.password || ''), env.REMOTE_PASSWORD)) {
-          await new Promise((r) => setTimeout(r, 800)); // slow down guessing
+          await new Promise((r) => setTimeout(r, 800));
           return errorJson('Wrong password', 401);
         }
         return json({ token: await makeToken(env) });
       }
 
-      // ---- everything below requires the remote password
+      // ---- everything below needs the remote password
       if (!(await isAuthed(request, env))) return errorJson('Please log in', 401);
 
-      if (path === '/api/remote/status' && method === 'GET') {
-        const [{ state }, tvRes] = await Promise.all([getState(env), readJson(env, TV_KEY)]);
-        return json({ state, tv: tvRes.data, now: Date.now() });
-      }
+      if (path === '/api/remote/status' && method === 'GET') return json({ state: s, tv: this.tv, now: Date.now() });
 
-      if (path === '/api/library' && method === 'GET') {
-        const [{ state }, uploaded] = await Promise.all([getState(env), getLibrary(env)]);
-        return json({ items: fullLibrary(state, uploaded) });
-      }
+      if (path === '/api/library' && method === 'GET') return json({ items: this.library() });
 
       if (path === '/api/control' && method === 'POST') {
         const body = await request.json().catch(() => ({}));
-        try {
-          const state = await control(env, body);
-          return json({ state });
-        } catch (e) {
-          return errorJson(e.message || 'Failed');
-        }
+        let changed;
+        try { changed = applyControl(s, body, this.library()); } catch (e) { return errorJson(e.message); }
+        if (changed) { ensurePlayable(s, this.uploaded()); await this.save(); }
+        return json({ state: s });
       }
 
       if (path === '/api/upload' && method === 'PUT') {
@@ -555,23 +515,16 @@ export default {
         if (!KINDS[kind]) return errorJson('Unknown upload type');
         const filename = sanitizeFilename(url.searchParams.get('name'));
         const ext = extOf(filename);
-        if (!filename || !KINDS[kind].exts.includes(ext)) {
-          return errorJson('Allowed ' + kind + ' file types: ' + KINDS[kind].exts.join(', '));
-        }
+        if (!filename || !KINDS[kind].exts.includes(ext)) return errorJson('Allowed ' + kind + ' file types: ' + KINDS[kind].exts.join(', '));
         if (!request.body) return errorJson('Empty upload');
-        const key = KINDS[kind].prefix + filename;
-        await env.MEDIA.put(key, request.body, {
-          httpMetadata: { contentType: CONTENT_TYPES[ext] || 'application/octet-stream' },
-        });
-        const items = await rebuildLibrary(env);
-        // First real promo video/image replaces the sample automatically.
-        if (kind !== 'music') {
-          const item = items.find((i) => i.id === key);
-          await updateState(env, (s) => {
-            if (s[kind] && !String(s[kind].id).startsWith('sample:')) return false;
-            s[kind] = { id: item.id, url: item.url, title: item.title };
-          });
+        const sample = url.searchParams.get('sample') === '1' && SAMPLES.some((x) => x.id === 'samples/' + filename);
+        const key = (sample ? 'samples/' : KINDS[kind].prefix) + filename;
+        try { await this.storeFile(request, key, kind, CONTENT_TYPES[ext], sample); } catch (e) { return errorJson(e.message, 413); }
+        if (!sample && kind !== 'music' && (!s[kind] || s[kind].id.startsWith('samples/'))) {
+          s[kind] = { id: key, url: mediaUrl(key), title: parseName(filename).title }; // first real promo replaces the sample
         }
+        ensurePlayable(s, this.uploaded());
+        await this.save();
         return json({ ok: true, id: key });
       }
 
@@ -579,25 +532,52 @@ export default {
         const body = await request.json().catch(() => ({}));
         const id = String(body.id || '');
         if (!Object.values(KINDS).some((k) => id.startsWith(k.prefix))) return errorJson('Cannot delete this item');
-        await env.MEDIA.delete(id);
-        const items = await rebuildLibrary(env);
-        await updateState(env, (s) => {
-          const before = JSON.stringify([s.queue, s.video, s.image, s.current]);
-          s.queue = s.queue.filter((q) => q.id !== id);
-          ensurePlayable(s, items);
-          if (JSON.stringify([s.queue, s.video, s.image, s.current]) === before) return false;
-        });
+        this.sql.exec('DELETE FROM chunks WHERE key = ?', id);
+        this.sql.exec('DELETE FROM files WHERE key = ?', id);
+        s.queue = s.queue.filter((q) => q.id !== id);
+        if (s.current && s.current.id === id) s.current = null;
+        ensurePlayable(s, this.uploaded());
+        await this.save();
         return json({ ok: true });
       }
 
-      if (path === '/api/library/rescan' && method === 'POST') {
-        const items = await rebuildLibrary(env);
-        return json({ ok: true, count: items.length });
+      if (path === '/api/storage' && method === 'GET') {
+        const row = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files').toArray()[0];
+        return json({ bytes: row.bytes, files: row.files, databaseSize: this.sql.databaseSize });
       }
 
       return errorJson('Not found', 404);
     } catch (e) {
       return errorJson(e.message || 'Server error', 500);
     }
+  }
+}
+
+// ---------------------------------------------------------------- Worker (router)
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'access-control-max-age': '86400' } });
+
+    if (method === 'GET' || method === 'HEAD') {
+      const page = STATIC[path] || STATIC[path.replace(/\/$/, '') + '/index.html'];
+      if (page) {
+        if (request.headers.get('if-none-match') === page.etag) return new Response(null, { status: 304 });
+        const body = page.base64 ? Uint8Array.from(atob(page.base64), (c) => c.charCodeAt(0)) : page.body;
+        const headers = { 'content-type': page.type, etag: page.etag, 'cache-control': 'public, max-age=0, must-revalidate', ...CORS };
+        if (page.base64) headers['content-disposition'] = 'attachment; filename="' + path.split('/').pop() + '"';
+        return new Response(method === 'HEAD' ? null : body, { headers });
+      }
+    }
+
+    if (path.startsWith('/api/') || path.startsWith('/media/')) {
+      const stub = env.SALON.get(env.SALON.idFromName('salon'));
+      return stub.fetch(request);
+    }
+    return new Response('Not found', { status: 404 });
   },
 };

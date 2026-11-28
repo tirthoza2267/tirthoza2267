@@ -3,3 +3,5 @@ node_modules/
 .dev.vars
 dist/
 *.wgt
+src/static.generated.js
+public/download/

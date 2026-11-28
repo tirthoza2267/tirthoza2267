@@ -1,15 +1,19 @@
-# Mani Salon TV — Cloudflare Worker + static assets + R2 (all free-tier).
+# Mani Salon TV — Cloudflare Workers FREE plan only (no payment method needed).
 name = "mani-salon-tv"
 main = "src/worker.js"
 compatibility_date = "2025-11-01"
 
-# TV player ("/") and phone remote ("/remote/") are static files: served free, no Worker request.
-[assets]
-directory = "./public"
+# The TV player ("/") and phone remote ("/remote/") are embedded into the Worker by
+# `npm run bundle` (scripts/bundle-static.mjs).
 
-# Songs, promo videos, still images and the small shared state/library JSON files.
-[[r2_buckets]]
-binding = "MEDIA"
-bucket_name = "mani-salon-tv-media"
+# One Durable Object holds the playlist state and stores uploaded media in its SQLite storage
+# (free plan: 5 GB storage, 100,000 requests/day). SQLite-backed DOs are the kind included free.
+[[durable_objects.bindings]]
+name = "SALON"
+class_name = "Salon"
 
-# Secrets (never in this file):  npx wrangler secret put REMOTE_PASSWORD
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Salon"]
+
+# Secret (never in this file):  npx wrangler secret put REMOTE_PASSWORD

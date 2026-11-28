@@ -43,7 +43,9 @@
 
   var bootAt = Date.now();
   var state = null;          // last state from the server
-  var loadedN = 0;           // play number of the track loaded in <audio>
+  var loadedN = 0;           // play number of the track (or live stream) loaded in <audio>
+  var liveN = 0;             // play number of the live stream in <audio> (0 = playing the playlist)
+  var liveStartedAt = 0;
   var cmdSeq = null;         // last one-shot command seen
   var videoUrl = '';         // promo currently in <video>
   var videoFailedAt = 0;     // when the promo last failed to play (falls back to the image)
@@ -218,8 +220,31 @@
 
   // ------------------------------------------------------------------ music layer
 
+  // External audio (internet radio / direct stream). Same single <audio> element: the playlist
+  // pauses by definition, and when the stream stops or fails the playlist resumes.
+  function loadLive(live) {
+    liveN = live.n;
+    loadedN = 0;
+    liveStartedAt = Date.now();
+    lastAudioTime = -1; audioStuck = 0;
+    audio.src = live.url;
+    if (state && typeof state.volume === 'number') audio.volume = state.volume;
+    safePlay(audio, showStart);
+    updateNowPlaying();
+    log('live stream n=' + live.n + ' ' + live.title);
+  }
+
+  function liveFailed(reason) {
+    if (!liveN) return;
+    var n = liveN;
+    liveN = 0;
+    log('live stream failed: ' + reason);
+    xhr('POST', '/api/tv/live-failed', { n: n, reason: reason }, function (err, data) { if (!err) apply(data); });
+  }
+
   function loadTrack(cur) {
     loadedN = cur.n;
+    liveN = 0;
     lastAudioTime = -1; audioStuck = 0;
     audio.src = abs(cur.url);
     if (state && typeof state.volume === 'number') audio.volume = state.volume;
@@ -235,7 +260,7 @@
   }
 
   function updateNowPlaying() {
-    var cur = state && state.current;
+    var cur = state && (liveN && state.live ? { title: state.live.title, artist: 'Live' } : state.current);
     if (!cur || !state.showNowPlaying) { npBox.style.display = 'none'; return; }
     npTitle.textContent = cur.title || '';
     npArtist.textContent = cur.artist || '';
@@ -259,7 +284,11 @@
     });
   }
 
-  audio.addEventListener('ended', function () { trackErrors = 0; reportEnded('ended'); });
+  audio.addEventListener('ended', function () {
+    trackErrors = 0;
+    if (liveN) { liveFailed('stream ended'); return; }
+    reportEnded('ended');
+  });
   audio.addEventListener('playing', function () {
     autoplayWorked = true;
     trackErrors = 0;
@@ -267,6 +296,7 @@
   });
   audio.addEventListener('error', function () {
     if (!audio.getAttribute('src')) return;
+    if (liveN) { liveFailed('error code ' + (audio.error ? audio.error.code : '?')); return; }
     trackErrors++;
     log('audio error code ' + (audio.error ? audio.error.code : '?') + ' (' + trackErrors + ' in a row)');
     // Skip the bad track; back off if everything is failing (e.g. internet down).
@@ -282,16 +312,24 @@
 
     applyPromo();
 
-    if (s.current && s.current.n !== loadedN) {
-      loadTrack(s.current);
-    } else if (!s.current && audio.getAttribute('src')) {
-      audio.pause();
+    if (s.live) {
+      if (s.live.n !== liveN) loadLive(s.live);
+    } else if (liveN) {
+      liveN = 0;
+      loadedN = 0; // force the playlist song to reload below
+    }
+    if (!s.live) {
+      if (s.current && s.current.n !== loadedN) {
+        loadTrack(s.current);
+      } else if (!s.current && audio.getAttribute('src')) {
+        audio.pause();
+      }
     }
 
     if (typeof s.volume === 'number' && Math.abs(audio.volume - s.volume) > 0.005) audio.volume = s.volume;
 
     if (s.playing) {
-      if (audio.paused && !needsStart && loadedN && !reportingEnd && audio.readyState >= 1) safePlay(audio, showStart);
+      if (audio.paused && !needsStart && (loadedN || liveN) && !reportingEnd && audio.readyState >= 1) safePlay(audio, showStart);
     } else if (!audio.paused) {
       audio.pause();
     }
@@ -347,14 +385,24 @@
         video.src = u; videoUrl = u; safePlay(video);
       }
     }
+    // Live stream stalled for ~60 s (or never started within 45 s) -> back to the playlist.
+    if (liveN) {
+      if (!audio.paused && audio.currentTime > 0) {
+        if (audio.currentTime === lastAudioTime) audioStuck++; else audioStuck = 0;
+        lastAudioTime = audio.currentTime;
+        if (audioStuck >= 12) { audioStuck = 0; liveFailed('stalled'); }
+      } else if (Date.now() - liveStartedAt > 45000 && audio.currentTime === 0 && !needsStart) {
+        liveFailed('did not start');
+      }
+    }
     // Music stalled while it should be playing -> skip to the next song.
-    if (state.playing && loadedN && !audio.paused && !reportingEnd) {
+    if (!liveN && state.playing && loadedN && !audio.paused && !reportingEnd) {
       if (audio.currentTime === lastAudioTime) audioStuck++; else audioStuck = 0;
       lastAudioTime = audio.currentTime;
       if (audioStuck >= 6) { audioStuck = 0; reportEnded('stalled'); }
     }
     // Music paused unexpectedly while it should be playing -> nudge it.
-    if (state.playing && loadedN && audio.paused && !needsStart && !reportingEnd && audio.readyState >= 2) {
+    if (state.playing && (loadedN || liveN) && audio.paused && !needsStart && !reportingEnd && audio.readyState >= 2) {
       safePlay(audio, showStart);
     }
     // Diagnostics: proves the TV can decode the promo video and the music at the same time.
@@ -370,6 +418,8 @@
       audioPaused: audio.paused,
       videoOk: !videoFailedAt,
       needsStart: needsStart,
+      liveN: liveN,
+      livePlaying: !!(liveN && !audio.paused && audio.currentTime > 0),
       errors: errors.slice(-5),
       uptime: Math.round((Date.now() - bootAt) / 1000),
       bothPlayingSec: bothPlayingSec,
@@ -399,7 +449,7 @@
     if (state) {
       applyPromo();
       if (videoUrl) safePlay(video);
-      if (state.playing && loadedN) safePlay(audio, showStart);
+      if (state.playing && (loadedN || liveN)) safePlay(audio, showStart);
     }
     poll.now();
   }

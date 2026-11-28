@@ -113,10 +113,10 @@
     $('tv-warning').textContent = warn.join(' ');
 
     // now playing
-    const cur = s.current;
+    const cur = s.live ? { title: s.live.title, artist: 'Live stream', n: s.live.n } : s.current;
     $('now-title').textContent = cur ? cur.title : 'Nothing playing';
     $('now-artist').textContent = cur ? cur.artist || '' : 'Upload songs in “TV & Uploads”';
-    const sameTrack = online && cur && tv.n === cur.n;
+    const sameTrack = online && cur && !s.live && tv.n === cur.n;
     const dur = sameTrack ? tv.duration : 0;
     let pos = sameTrack ? tv.position : 0;
     if (sameTrack && s.playing && !tv.audioPaused) pos += (now - tv.at) / 1000;
@@ -132,6 +132,25 @@
       $('volume-val').textContent = Math.round(s.volume * 100) + '%';
     }
     $('up-next').textContent = s.queue.length ? 'Up next: ' + s.queue[0].title + (s.queue[0].artist ? ' — ' + s.queue[0].artist : '') : (s.shuffle ? 'Up next: shuffle' : 'Up next: library order');
+
+    // live stream
+    $('live-now').hidden = !s.live;
+    if (s.live) {
+      $('live-title').textContent = s.live.title;
+      const tvHasIt = online && tv.liveN === s.live.n;
+      $('live-status').textContent = !online ? 'TV offline' : !tvHasIt ? 'Starting on the TV…' : tv.livePlaying ? 'Playing on the TV' : 'Buffering…';
+    }
+    const le = s.liveError && now - s.liveError.at < 10 * 60000 ? s.liveError : null;
+    $('live-error').hidden = !le;
+    if (le) $('live-error').textContent = `“${le.title}” stopped (${le.reason}). The playlist resumed.`;
+    const stations = s.liveStreams || [];
+    const shtml = stations.map((st) => `
+      <li>
+        <div class="info"><div class="t">${escapeHtml(st.title)}</div><div class="a">${escapeHtml(st.url)}</div></div>
+        <button class="btn small ghost" data-forget="${st.id}" aria-label="Remove station">&#10005;</button>
+        <button class="btn small primary" data-live="${st.id}" aria-label="Play station">&#9654;</button>
+      </li>`).join('');
+    if ($('stations').dataset.html !== shtml) { $('stations').innerHTML = shtml; $('stations').dataset.html = shtml; }
 
     // queue
     $('queue-count').hidden = !s.queue.length;
@@ -219,11 +238,19 @@
     else if (d.remove) control('dequeue', { qid: d.remove });
     else if (d.up) control('moveUp', { qid: d.up });
     else if (d.display) control('display', { value: d.display });
+    else if (d.live) { const st = (status.state.liveStreams || []).find((x) => x.id === d.live); if (st) control('liveStart', { url: st.url, title: st.title }, 'Starting ' + st.title); }
+    else if (d.forget) control('liveForget', { id: d.forget });
     else if (d.delete) deleteFile(d.delete);
     else if (d.tab) {
       document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === el));
       ['library', 'queue', 'settings'].forEach((n) => { $('tab-' + n).hidden = n !== d.tab; });
     }
+  });
+
+  $('live-play').addEventListener('click', () => control('liveStart', { url: $('live-url').value, title: $('live-name').value }, 'Starting stream'));
+  $('live-save').addEventListener('click', async () => {
+    await control('liveSave', { url: $('live-url').value, title: $('live-name').value }, 'Station saved');
+    $('live-add').open = false;
   });
 
   const vol = $('volume');

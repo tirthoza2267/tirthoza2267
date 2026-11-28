@@ -8,15 +8,18 @@ songs never interrupts the video.
   home screen. Built for the 2017 **Samsung UN40MU6290 (Tizen 3.0)**.
 * **Phone remote:** `https://<your-site>.workers.dev/remote/`, protected by a password. Add it to
   your iPhone home screen.
-* **Hosting:** Cloudflare's free tier (Workers, static assets and R2 storage). No computer runs
-  during the day and there is no extra hardware.
+* **Hosting:** the Cloudflare Workers **free plan only**, which needs no payment method. Songs
+  and videos are stored in the Worker's own free storage (a Durable Object with SQLite, 5 GB).
+  No computer runs during the day and there is no extra hardware.
 * **Your Google Sites website is not touched.**
+* **Live now:** <https://mani-salon-tv.mani-salon-tv.workers.dev/remote/> (phone remote) and
+  <https://mani-salon-tv.mani-salon-tv.workers.dev/download/ManiSalonTV.wgt> (TV app).
 
 ```
- iPhone remote ──HTTPS──▶  Cloudflare Worker  ◀──polls every 3 s──  Samsung TV app
- (search, request,          • /api   state, queue, login           • <video> promo, muted, loops forever
-  skip, volume, upload)     • /media streams from R2               • <audio> music, one song at a time
-                            • R2: songs, videos, state.json
+ iPhone remote ──HTTPS──▶  Cloudflare Worker (free)  ◀──polls every 3 s──  Samsung TV app
+ (search, request,          • /api    state, queue, login               • <video> promo, muted, loops forever
+  skip, volume, upload,     • /media  streams songs/videos (ranges)     • <audio> music or live stream
+  radio stream)             • Durable Object: state + media (SQLite)
 ```
 
 ---
@@ -34,7 +37,9 @@ songs never interrupts the video.
 9. [Preparing music and videos](#9-preparing-music-and-videos)
 10. [Costs and free-tier limits](#10-costs-and-free-tier-limits)
 11. [Troubleshooting](#11-troubleshooting)
-12. [How it was built and licensing](#12-how-it-was-built-and-licensing)
+12. [Testing checklist](#12-testing-checklist)
+13. [Using the TV as a wireless speaker for my iPhone?](#13-using-the-tv-as-a-wireless-speaker-for-my-iphone)
+14. [How it was built and licensing](#14-how-it-was-built-and-licensing)
 
 ---
 
@@ -44,8 +49,8 @@ You need:
 
 | What | Why |
 |---|---|
-| A free **Cloudflare** account | Hosts the remote, the API and your media |
-| This **GitHub** repository (you already have it) | Deploys to Cloudflare automatically |
+| A free **Cloudflare** account (no card) | Hosts the remote, the API and your media |
+| This **GitHub** repository (you already have it) | Holds the code; `npm run deploy` publishes it |
 | A free **Samsung account** | Signs the TV app so the TV accepts it |
 | **One time only:** a Windows or Mac computer (a borrowed one is fine) on the **same Wi-Fi as the TV** | Installs the app onto the TV. It's not needed afterwards. |
 
@@ -58,58 +63,46 @@ You need:
 
 ## 2. Put the server on Cloudflare
 
-### 2.1 Create the Cloudflare account and turn on R2
+**Already done for the prototype.** The site is deployed at
+`https://mani-salon-tv.mani-salon-tv.workers.dev` on your Cloudflare account, using only the
+Workers free plan (no R2, no paid add-ons, no payment method). This section is how to deploy
+again after a change, or to a new account.
 
-1. Sign up at <https://dash.cloudflare.com/sign-up>.
-2. In the dashboard, open **Workers & Pages** once. If asked, pick your free **workers.dev
-   subdomain** (for example `manisalon`). Your links will look like
-   `https://mani-salon-tv.manisalon.workers.dev`.
-3. Open **R2 Object Storage** and click **Purchase R2 Plan / Enable R2**. Cloudflare asks for a
-   payment method to enable R2, but the free allowance is 10 GB of storage with free downloads.
-   This app stays far inside it (see [Costs](#10-costs-and-free-tier-limits)).
-   *Optional:* **Manage Account → Billing → Notifications** can email you if usage ever starts.
+### 2.1 One-time: account, subdomain, API token
 
-### 2.2 Create an API token
+1. Sign up at <https://dash.cloudflare.com/sign-up> (free plan).
+2. Open **Workers & Pages** once and choose a free **workers.dev subdomain**. Your links are
+   `https://mani-salon-tv.<subdomain>.workers.dev`.
+3. **My Profile → API Tokens → Create Token → "Edit Cloudflare Workers"** template → choose your
+   account → **Create Token**. Copy it. (Tokens can be given an expiry; the one used for the
+   prototype expires on 2026‑12‑06, so make a new one when you next deploy.)
 
-1. Go to **My Profile → API Tokens → Create Token**.
-2. Use the **"Edit Cloudflare Workers"** template.
-3. Check that the permissions include **Workers Scripts: Edit** and **Workers R2 Storage: Edit**.
-   Add R2 if it is missing.
-4. Under *Account Resources* choose your account, then **Continue → Create Token**, and copy the token.
-5. Copy your **Account ID**. It's on the right side of the dashboard's Workers & Pages overview
-   page, or in the browser address bar after `dash.cloudflare.com/`.
+### 2.2 Deploy
 
-### 2.3 Add three secrets to GitHub
+On any computer with Node.js 22 (or in a Claude Code session):
 
-In this repository on GitHub, go to **Settings → Secrets and variables → Actions → New repository secret**:
+```bash
+cd mani-salon-tv
+npm install
+CLOUDFLARE_API_TOKEN=<token> REMOTE_PASSWORD=<phone password> npm run deploy
+```
 
-| Name | Value |
-|---|---|
-| `CLOUDFLARE_API_TOKEN` | the token from 2.2 |
-| `CLOUDFLARE_ACCOUNT_ID` | your account ID |
-| `REMOTE_PASSWORD` | the password for your phone remote (use 10+ characters) |
+`scripts/deploy.sh` bundles the pages into the Worker, deploys it, sets the password, uploads
+the prototype sample media through the app's own upload API, builds `ManiSalonTV.wgt` for the
+live URL and deploys again so the package is downloadable. It prints the three links at the end.
 
-### 2.4 Deploy
+To change the password, run the same command with a new `REMOTE_PASSWORD`. Every phone is
+logged out automatically.
 
-Go to **Actions → Mani Salon TV → Run workflow**. The deploy also runs automatically whenever
-something in `mani-salon-tv/` changes.
-
-When it finishes (about 2 minutes), open the run. The **Summary** lists your three links:
-
-* **TV player preview:** `https://mani-salon-tv.<subdomain>.workers.dev/`
-* **Phone remote:** `https://mani-salon-tv.<subdomain>.workers.dev/remote/`
-* **TV app package:** `https://mani-salon-tv.<subdomain>.workers.dev/download/ManiSalonTV.wgt`
-
-To change the password later, update the `REMOTE_PASSWORD` secret and run the workflow again.
-Every phone is logged out automatically.
-
----
+> Don't enable **R2** or any paid product: nothing here uses them. If Cloudflare ever shows a
+> "purchase" or "add payment method" screen, you've opened something this project doesn't need.
 
 ## 3. Test from your phone and a browser
 
-1. On a laptop, open the **TV player preview** link. You should see the "MANI SALON" placeholder
-   video looping, with a sample song playing. If the browser blocks sound, click once.
-2. On your iPhone, open the **phone remote** link and log in.
+1. On a laptop, open the TV player preview <https://mani-salon-tv.mani-salon-tv.workers.dev/>.
+   You should see the "MANI SALON" placeholder video looping, with a sample song playing. If the
+   browser blocks sound, click once.
+2. On your iPhone, open <https://mani-salon-tv.mani-salon-tv.workers.dev/remote/> and log in.
 3. Tap **⏭**: the song changes while the video keeps going. Try the volume slider, search
    "Two", and tap **+ Request**.
 4. In Safari, tap **Share → Add to Home Screen** to make it an app-like icon called *Salon Remote*.
@@ -142,8 +135,8 @@ Do this **before** uploading your full library. It proves the installed app work
 (formerly "Jellyfin2Samsung") that supports Samsung TVs from 2015 on. It creates the Samsung
 signing certificate for you, so you never open Tizen Studio.
 
-1. On the computer, download the app package from the **TV app package** link in step 2.4
-   (`…/download/ManiSalonTV.wgt`).
+1. On the computer, download the app package:
+   <https://mani-salon-tv.mani-salon-tv.workers.dev/download/ManiSalonTV.wgt>
 2. Download Apps2Samsung from its [Releases page](https://github.com/Apps2Samsung/Apps2Samsung/releases):
    * Windows: the `…-win-x64.zip` file (or run `winget install Apps2Samsung.Apps2Samsung`)
    * Mac: `…-macos-arm64.dmg` (Apple silicon) or `…-macos-x64.dmg` (Intel)
@@ -261,10 +254,10 @@ highlighted and you press **OK**.
 ## 7. Your logo as the app icon
 
 1. Save your logo as a PNG (a transparent background looks best; square or wide both work).
-2. On GitHub, open the folder `mani-salon-tv/tizen/`, choose **Add file → Upload files**, upload
-   it named **`logo.png`**, and commit.
-3. The workflow turns it into the 512×512 TV icon on the salon's plum background and rebuilds
-   the app.
+2. Save it as `mani-salon-tv/tizen/logo.png` in this repository (on GitHub: open that folder,
+   **Add file → Upload files**).
+3. Run the deploy (section 2.2). It turns the logo into the 512×512 TV icon on the salon's plum
+   background and rebuilds the app. (Needs Python with Pillow: `pip install pillow`.)
 4. **Reinstall** the app on the TV (repeat 4.2 with the new `ManiSalonTV.wgt`). An app icon only
    changes when the app is reinstalled.
 
@@ -280,6 +273,10 @@ To change the background colour, edit `#2a1433` in `scripts/make-icon.py`.
 * **Songs:** search by title or artist. **+ Request** adds to the queue and **▶** plays now.
 * **Requests:** the queue. Reorder (↑), remove (✕) or clear it. When it's empty the TV shuffles
   your library and avoids recent repeats.
+* **Radio / live stream** (top of the Requests tab): play an internet radio station or any
+  direct audio stream through the TV. The playlist pauses by itself and resumes when you tap
+  **Stop** or the stream drops. Save stations you use often. See section 13 for why this is the
+  closest thing to "phone → TV speaker" this TV can do.
 * **TV & Uploads:**
   * Upload songs, promo videos and still images straight from your iPhone. Uploading a new
     promo video makes it the TV's promo automatically (the TV switches within a few seconds).
@@ -300,11 +297,12 @@ TV starts, the copy built into the app runs and shows "Connecting…" until the 
 
 ## 9. Preparing music and videos
 
-**Music:** MP3 (128–320 kbps) or M4A/AAC, up to 95 MB each. Name files `Artist - Title.mp3` and
+**Music:** MP3 (128–320 kbps) or M4A/AAC, up to 60 MB each. Name files `Artist - Title.mp3` and
 the remote shows the artist and title separately for search.
 
-**Promo video:** for the 2017 TV, use MP4 with **H.264** video and AAC audio, **1920×1080 or
-1280×720**, 30 fps, about 4–8 Mbps, under 95 MB. A 1–3 minute loop is ideal. The video plays
+**Promo video:** for the 2017 TV, use MP4 with **H.264** video (AAC audio or none), **1280×720
+or 1920×1080**, 30 fps, about 2–4 Mbps, under 60 MB (a 2-minute 720p loop at 2.5 Mbps is about
+40 MB). Keep it small: the TV re-downloads it only when the file changes, but storage is 5 GB total. A 1–3 minute loop is ideal. The video plays
 **muted**, since the music provides the sound. To convert any video, use the free
 [HandBrake](https://handbrake.fr): preset **General → Fast 1080p30**, format **MP4**, and tick
 **Web Optimized**.
@@ -321,29 +319,31 @@ and GMR). Your promo video must also use cleared music, or no music.
 
 ## 10. Costs and free-tier limits
 
-Expected cost: **$0/month**. With the TV on 12 hours a day:
+Expected cost: **$0/month, with no payment method on file.** Everything runs on the Workers
+free plan. With the TV on 12 hours a day:
 
-| Service | Free allowance | This app uses about |
-|---|---|---|
-| Workers requests | 100,000 / day | ~16,000 / day (TV checks every 3 s, plus streaming) |
-| Static pages (TV page, remote) | unlimited | — |
-| R2 storage | 10 GB | ~4 MB per song: about 2,000 songs plus videos |
-| R2 reads (Class B) | 10 million / month | ~450,000 / month |
-| R2 writes (Class A) | 1 million / month | ~45,000 / month (TV status every 30 s, uploads) |
-| R2 download bandwidth | free | — |
+| Free allowance (Workers free plan) | This app uses about |
+|---|---|
+| 100,000 Worker requests / day | ~18,000 / day (TV checks in every 3 s, status every 30 s, media, phone) |
+| 100,000 Durable Object requests / day | same ~18,000 / day |
+| 5 GB Durable Object (SQLite) storage | ~4 MB per song: about 1,000 songs plus promo videos |
+| 100,000 SQLite rows read / day | ~3,000 / day (each song is ~4 rows; the TV caches the promo) |
+| 100,000 SQLite rows written / day | ~300 / day (song changes, phone commands, uploads) |
+| 13,000 GB‑s DO compute / day | a few hundred |
+| 10 ms CPU per request | streaming is not CPU time |
 
-Even left on 24/7 it stays well inside every limit. Your Google Sites website is unaffected
-and costs nothing extra.
-
----
+Even left on 24/7 it stays inside every limit. Cloudflare's free plan has no overage billing on
+Workers: if a limit were ever hit, requests would be refused for the rest of the day rather than
+charged. The deploy script and the app never create R2 buckets, KV namespaces or anything with
+a price. Your Google Sites website is unaffected.
 
 ## 11. Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Workflow says "Skipping deploy" | Add the three GitHub secrets (2.3) and run it again. |
-| Workflow error about a workers.dev subdomain | Open **Workers & Pages** in the Cloudflare dashboard once and choose a subdomain. |
-| Workflow error mentioning R2 | Enable R2 in the dashboard (2.1) and check the token has **Workers R2 Storage: Edit**. |
+| `npm run deploy` can't find the workers.dev URL | Open **Workers & Pages** in the Cloudflare dashboard once and choose a subdomain. |
+| Deploy says the token is unauthorized | Make a new token with the "Edit Cloudflare Workers" template (section 2.1); the old one may have expired. |
+| A radio stream won't play | It must be a *direct* audio stream address (MP3/AAC), not a web page or a playlist file (.m3u/.pls). Open the .m3u file in a text editor and copy the http(s) address inside it. |
 | Apps2Samsung can't find the TV | Same Wi-Fi? Developer Mode on with **this computer's** IP? TV fully restarted after enabling it? Try **⋯ → Add TV by IP…**. |
 | Install fails with a certificate error | Use a **Samsung** certificate (Apps2Samsung's default), not the generic Tizen one. If you changed certificates, delete the old Mani Salon TV app from the TV first. |
 | TV shows "Press OK to start the music" | The TV blocked autoplay with sound. Press **OK** once. The phone remote warns you when this happens. |
@@ -352,14 +352,56 @@ and costs nothing extra.
 | "Connecting to Mani Salon TV server…" | Check the TV's internet: **Settings → General → Network → Network Status**. |
 | Remote says "TV offline" | The TV is off, the app isn't open, or the TV has no internet. |
 | Music stops after some hours | Turn off Auto Power Off and Sleep Timer (section 6). The app also skips any song that stalls. |
-| Forgot the remote password | Change the `REMOTE_PASSWORD` GitHub secret and re-run the workflow. |
+| Forgot the remote password | Run the deploy again with a new `REMOTE_PASSWORD` (section 2.2). |
 
 **Preview the TV screen on a computer:** open `…/?debug=1` to see the TV player with its
 diagnostics panel.
 
 ---
 
-## 12. How it was built and licensing
+## 12. Testing checklist
+
+**Verified automatically** (`node scripts/e2e.cjs <site> <password>`, a simulated TV and iPhone
+against the deployed site; run before this was written):
+
+- [x] TV page plays music and the promo video from the server storage
+- [x] Wrong password rejected; correct password logs in
+- [x] Next / previous / pause / play / volume from the phone reach the TV within a poll interval
+- [x] Song changes never reload the promo `<video>` element
+- [x] Upload from the phone, search finds it, request queues it, request plays next
+- [x] Song end advances automatically
+- [x] Radio stream: starts on the TV, playlist pauses, "Stop" resumes the playlist
+- [x] Broken radio stream: playlist resumes by itself and the remote explains why
+- [x] Compatibility card fills from the TV's reports
+- [x] Byte-range streaming is exact, including across 1 MB storage chunks
+- [x] The installed-app package loads the live site's player and plays (simulated, not on a Samsung)
+- [x] TV code parses as ES5 (Tizen 3.0 / Chromium 47)
+
+**To verify on the real TV** (section 4.3), in this order:
+
+- [ ] App installs from Apps2Samsung and appears under Apps with the icon
+- [ ] Opening it shows the promo video with music; "TV compatibility check" turns all green
+- [ ] Skip songs 5 times from the phone: video never flickers or restarts
+- [ ] Press Home → YouTube → Home → Mani Salon TV: video and music resume by themselves
+- [ ] TV off/on with the remote: Autorun Last App reopens the app (or Home shows it first)
+- [ ] Radio stream from the phone plays through the TV; Stop returns to the playlist
+- [ ] Leave running for a full day: still playing at closing time, remote still shows "TV is on"
+- [ ] Unplug the internet for 2 minutes: TV shows "Connecting…", recovers on its own
+
+## 13. Using the TV as a wireless speaker for my iPhone?
+
+Not possible on this TV without hardware, and the reasons are specific: iOS only lets another
+app's audio leave the phone via **AirPlay or Bluetooth**, and the UN40MU6290 has **neither**
+(AirPlay 2 came to Samsung's 2018+ models; the MU6290 has no Bluetooth). Samsung's platform
+also pauses a TV app's JavaScript the moment another app (YouTube, the DLNA player) is in
+front, so nothing can keep the promo looping behind another app's audio.
+
+The closest working alternative, built in: the **Radio / live stream** source (section 8), which
+plays a licensed internet stream through the TV while the promo loops, pausing and resuming the
+playlist automatically. Full analysis of AirPlay, DLNA, Bluetooth, WebRTC, Wi-Fi audio and
+Tizen multitasking, with sources: [docs/AUDIO-OPTIONS.md](docs/AUDIO-OPTIONS.md).
+
+## 14. How it was built and licensing
 
 The design is based on a study of ScreenTinker, RiffPlayer and screenlite/web-player. See
 [docs/RESEARCH.md](docs/RESEARCH.md) for what each does, what was reused, and why the result is a
@@ -372,21 +414,26 @@ single small app instead of a combination of those projects.
   publishing this whole app under the AGPL. Only its general idea of song-ID-guarded remote
   commands was used.
 * The only build dependencies are `wrangler` (Cloudflare's CLI) and `acorn` (the ES5 check).
-  There are no runtime libraries on the TV or the phone.
+  There are no runtime libraries on the TV or the phone. The test uses the Playwright that is
+  already installed in the Claude Code environment (`require('playwright')`).
 
 ### Project layout
 
 ```
 mani-salon-tv/
-├── src/worker.js          Cloudflare Worker: API, login, uploads, R2 media streaming, playlist logic
-├── public/                Static pages (free on Cloudflare)
+├── src/worker.js          Worker router + "Salon" Durable Object: API, login, uploads,
+│                          chunked media storage + range streaming, playlist/queue/live logic
+├── public/                Pages, embedded into the Worker by scripts/bundle-static.mjs
 │   ├── index.html, tv.js, tv.css     TV player (ES5 for Tizen 3.0 / Chromium 47)
 │   ├── remote/                       Phone remote
 │   └── samples/                      Prototype promo video + 2 sample songs + still image
 ├── tizen/                 Samsung TV app: config.xml, loader.js, icon.png (+ your logo.png)
+├── scripts/deploy.sh         One-command deploy (see section 2.2)
 ├── scripts/build-tizen.mjs   Builds ManiSalonTV.wgt (no dependencies)
 ├── scripts/make-icon.py      logo.png → 512×512 icon.png
-└── wrangler.toml          Cloudflare config (Worker name, R2 bucket)
+├── scripts/e2e.cjs           End-to-end test (simulated TV + iPhone)
+├── docs/AUDIO-OPTIONS.md     Why "phone → TV speaker" can't work here, and what was built instead
+└── wrangler.toml          Cloudflare config (Worker name, Durable Object)
 ```
 
 ### Developing locally
@@ -395,7 +442,8 @@ mani-salon-tv/
 cd mani-salon-tv
 npm install
 echo 'REMOTE_PASSWORD=test-pass-123' > .dev.vars
-npm run dev                 # http://localhost:8787/ (TV) and /remote/ (password test-pass-123)
-npm run check:es5           # TV code must stay ES5 for Tizen 3.0
-npm run build:tizen -- --server https://mani-salon-tv.<subdomain>.workers.dev
+npm run dev                                         # http://localhost:8787/ (TV) and /remote/
+bash scripts/seed-samples.sh http://127.0.0.1:8787 test-pass-123   # load the prototype media
+npm test                                            # end-to-end test against the local server
+npm run check:es5                                   # TV code must stay ES5 for Tizen 3.0
 ```

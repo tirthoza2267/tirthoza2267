@@ -6,10 +6,12 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "bundle": "node scripts/bundle-static.mjs",
+    "dev": "npm run bundle && wrangler dev",
+    "deploy": "bash scripts/deploy.sh",
     "check:es5": "acorn --ecma5 --silent public/tv.js && acorn --ecma5 --silent tizen/loader.js && echo 'TV code is ES5-clean'",
-    "build:tizen": "node scripts/build-tizen.mjs"
+    "build:tizen": "node scripts/build-tizen.mjs",
+    "test": "node scripts/e2e.cjs"
   },
   "devDependencies": {
     "acorn": "8.14.0",

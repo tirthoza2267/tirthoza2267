@@ -108,3 +108,11 @@ input[type=file] { width: 100%; margin-top: 8px; }
 
 .toast { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto;
   background: var(--text); color: var(--bg); padding: 12px 14px; border-radius: 12px; text-align: center; z-index: 10; }
+
+.section-title { margin: 18px 0 4px; font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.live-now { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px; background: var(--soft); margin-bottom: 8px; }
+.live-now .info { flex: 1; min-width: 0; }
+.live-now .t { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-now .a { font-size: 13px; color: var(--muted); }
+#live-add input { width: 100%; margin-top: 8px; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+#live-add summary { cursor: pointer; padding: 6px 0; }

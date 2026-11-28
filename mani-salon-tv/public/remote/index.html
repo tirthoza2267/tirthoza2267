@@ -64,6 +64,28 @@
     </section>
 
     <section id="tab-queue" class="tabpane" hidden>
+      <div class="card live">
+        <h2>Radio / live stream</h2>
+        <p class="muted small-text">Plays an internet radio station or any direct audio stream through the TV instead of the
+          playlist. The playlist pauses automatically and resumes when you stop the stream or it drops.
+          Use only stations licensed for playing in a business.</p>
+        <div id="live-now" class="live-now" hidden>
+          <div class="info"><div class="t" id="live-title"></div><div class="a" id="live-status"></div></div>
+          <button class="btn primary small" data-action="liveStop" type="button">Stop, back to playlist</button>
+        </div>
+        <p id="live-error" class="warning small-text" hidden></p>
+        <ul id="stations" class="list compact"></ul>
+        <details id="live-add">
+          <summary class="muted small-text">Add a station</summary>
+          <input id="live-name" type="text" placeholder="Station name" autocomplete="off">
+          <input id="live-url" type="url" placeholder="https://…/stream.mp3 (direct MP3 or AAC stream address)" autocomplete="off" inputmode="url">
+          <div class="row buttons">
+            <button id="live-play" class="btn small primary" type="button">Play now</button>
+            <button id="live-save" class="btn small" type="button">Save station</button>
+          </div>
+        </details>
+      </div>
+      <h2 class="section-title">Requests</h2>
       <ul id="queue-list" class="list"></ul>
       <p id="queue-empty" class="muted center">No requests yet. When the queue is empty the TV plays the library on shuffle.</p>
       <button id="clear-queue" class="btn ghost wide" data-action="clearQueue" hidden>Clear all requests</button>

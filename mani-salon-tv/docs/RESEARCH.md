@@ -90,8 +90,10 @@ on the 2017 TV. That trade-off is wrong here, where the promo video has priority
 
 One small application, built new, using the patterns above:
 
-* **Cloudflare Worker** (about 600 lines): API, password login, uploads, R2 range streaming, and
-  playlist and queue logic. State is one JSON object in R2, so there is no database or server to run.
+* **Cloudflare Worker + one Durable Object** (about 600 lines): API, password login, uploads,
+  chunked media storage with range streaming, and playlist, queue and live-stream logic. State
+  lives in the Durable Object's SQLite storage, so there is no database server, no R2 and no
+  payment method: the Workers free plan covers all of it.
 * **TV player** (ES5, about 450 lines) packaged as a Tizen `.wgt`, which also runs in any browser
   for previews.
 * **Phone remote** (about 340 lines of plain JS) for iPhone Safari.
