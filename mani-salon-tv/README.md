@@ -382,6 +382,35 @@ The TV is built to keep the salon sounding normal when the connection is poor:
 * Media files have permanent cache headers, so the TV doesn't download the same file twice when
   it can avoid it.
 
+### Offline pack: playing with no internet at all
+
+The installed TV app keeps an **offline pack** in the TV's own storage: the promo video, the
+still image, and a chosen amount of songs from the current playlist (phone: **TV & Uploads →
+Offline pack → Songs to keep: Off / 1 h / 2 h (default) / 4 h / All**).
+
+* It fills and updates **by itself** whenever the internet is up, one file at a time in the
+  background, using the TV's own downloader (nothing is held in the app's memory). The same songs
+  stay in the pack day to day, so it doesn't re-download.
+* While the internet works, the TV **plays the stored copies** instead of downloading them again
+  (saves data).
+* **If the TV is switched on with no internet**, the app starts from the pack after a few seconds:
+  the promo loops and the stored songs play shuffled. There's no "Connecting…" screen.
+* **If the internet drops while it's playing**, it continues with songs from the pack instead of
+  repeating one song.
+* When the internet comes back, the TV **rejoins the phone remote at the next song change** (the
+  song that is playing isn't cut off). The phone remote itself needs the internet: during an
+  outage the TV plays on its own.
+* It never fills the TV: it checks the TV's free space and always leaves 400 MB free; if the pack
+  doesn't fit, it keeps the promo and as many songs as fit, and says so on the phone.
+* Choosing **Off** deletes the stored files from the TV.
+* The phone shows what's stored (promo yes/no, number of songs, MB, TV free space, last update).
+
+This uses three standard Samsung app permissions (download, file read, file write); they are in
+the app package from version 1.1.0, so install that version (section 4.2). It works only in the
+installed app, not in a web browser. It has been tested against a simulated TV
+(`scripts/e2e-offline.cjs`); whether your TV's storage APIs accept it is confirmed by the
+**Offline pack** card on the phone after installing.
+
 ---
 
 ## 9. Preparing music and videos
@@ -473,6 +502,7 @@ own storage, deleted afterwards), with a simulated TV (Chromium) and a simulated
 | **30-minute** and **15-minute** playback on a **2 Mbps, 300 ms** link with the internet **cut for 45 s every 3 min** (`scripts/soak.cjs`) | music silent **0.8–0.9%** of the time incl. every outage; promo looped from memory with **0 s frozen** (15 min run); no errors; no memory growth |
 | A promo **over 100 MB** is streamed, never copied into TV memory | pass (166 MB) |
 | Deleting 2.9 GB of files frees the storage in batches | 2.9 GB freed in ~90 s; storage back to 6 MB |
+| Offline pack with a **simulated** Samsung TV (`scripts/e2e-offline.cjs`): fills the pack in app storage, plays stored copies, **app restarted with no internet** plays the promo and songs from the pack (3 song changes, no splash), rejoins the phone remote when the internet returns, "Off" deletes the files | 15 / 15, twice in a row (simulated: the real Samsung APIs can only be tested on the TV) |
 | TV code parses as ES5 (Tizen 3.0 / Chromium 47) | pass |
 
 Not verifiable without your TV: everything below.
@@ -491,6 +521,9 @@ Not verifiable without your TV: everything below.
 - [ ] Upload your 162 MB promo from the iPhone; the TV switches to it; watch 3 loops for stutter
 - [ ] Upload a folder of songs into a playlist; "Play on TV" plays from it
 - [ ] Unplug the internet router for 2 minutes during a song change: music keeps going
+- [ ] Phone → TV & Uploads → **Offline pack** shows the promo and songs stored on the TV
+- [ ] Unplug the router, turn the TV off and on, open Mani Salon TV: promo and music play from the pack
+- [ ] Plug the router back in: within a song, the phone remote controls the TV again
 - [ ] Leave running for a full day: still playing at closing time, remote still shows "TV is on"
 
 ## 13. Using the TV as a wireless speaker for my iPhone?
@@ -541,6 +574,7 @@ mani-salon-tv/
 ├── scripts/e2e-upload.cjs    Large-file upload test (drops, resume, sha256, TV loop)
 ├── scripts/e2e-bulk.cjs      Bulk upload test (hundreds of songs into a playlist)
 ├── scripts/soak.cjs          Long playback on a throttled, repeatedly-cut connection
+├── scripts/e2e-offline.cjs   Offline pack against a simulated Samsung TV (no-internet restart)
 ├── docs/AUDIO-OPTIONS.md     Why "phone → TV speaker" can't work here, and what was built instead
 └── wrangler.toml          Cloudflare config (Worker name, Durable Object)
 ```

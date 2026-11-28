@@ -22,7 +22,7 @@ const arg = (name) => {
 
 const server = (arg('server') || process.env.MANI_SERVER || '').replace(/\/+$/, '');
 const out = arg('out') || join(root, 'dist', 'ManiSalonTV.wgt');
-if (!/^https:\/\/[^/\s]+$/.test(server)) {
+if (!/^https:\/\/[^/\s]+$/.test(server) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(server)) {
   console.error('Usage: node scripts/build-tizen.mjs --server https://your-site.workers.dev');
   console.error('The server must be an https:// origin with no path.');
   process.exit(1);

@@ -178,9 +178,34 @@
     fillSelect($('image-select'), 'image', s.image && s.image.id);
 
     renderCompat(tv, online);
+    renderOffline(s, tv, online);
     $('tv-info').textContent = tv ? 'Last report: ' + new Date(tv.at).toLocaleString() + (tv.ua ? ' · ' + tv.ua : '') : '';
 
     renderLibrary();
+  }
+
+  function renderOffline(s, tv, online) {
+    const hours = s.offlineHours === undefined ? 2 : s.offlineHours;
+    document.querySelectorAll('[data-off]').forEach((b) => b.classList.toggle('active', Number(b.dataset.off) === hours));
+    const o = tv && tv.offline;
+    const gb = (b) => (b / 1073741824).toFixed(b >= 1073741824 ? 1 : 2) + ' GB';
+    const mb = (b) => (b >= 1073741824 ? gb(b) : Math.round(b / 1048576) + ' MB');
+    let rows;
+    if (!tv) rows = [['⏳', 'Waiting for the TV to connect', '']];
+    else if (!o || !o.supported) {
+      rows = [['ℹ️', 'Not active on this screen', o && o.method ? o.method : 'Only the installed Samsung app can store files (not a web browser).']];
+    } else {
+      const upToDate = o.version && o.version === s.offlineVersion && !o.busy;
+      rows = [
+        [o.promo ? '✅' : '⏳', 'Promo video stored on the TV', o.promo ? 'yes: loops without internet' : 'not yet'],
+        [o.songs ? '✅' : '⏳', `${o.songs} song${o.songs === 1 ? '' : 's'} stored`, `${mb(o.bytes)} on the TV` + (o.freeBytes ? ` · TV has ${gb(o.freeBytes)} free` : '')],
+        [o.busy ? '⏳' : upToDate ? '✅' : hours === 0 ? '✅' : '⏳', o.busy ? 'Updating…' : upToDate || hours === 0 ? 'Up to date' : 'Will update shortly', o.busy || (o.syncedAt ? 'last updated ' + new Date(o.syncedAt).toLocaleString([], { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' }) : '')],
+      ];
+      if (o.standalone) rows.unshift(['📴', 'TV is playing from the offline pack', 'the internet is down; it rejoins the remote automatically']);
+      if (o.error) rows.push(['⚠️', 'Note', o.error]);
+    }
+    const html = rows.map(([icon, t, a]) => `<li><span aria-hidden="true">${icon}</span><div class="info"><div class="t">${escapeHtml(t)}</div><div class="a">${escapeHtml(a)}</div></div></li>`).join('');
+    if ($('off-status').dataset.html !== html) { $('off-status').innerHTML = html; $('off-status').dataset.html = html; }
   }
 
   // Pass/fail list that confirms the Samsung TV can really run the app.
@@ -355,6 +380,7 @@
     else if (d.up) control('moveUp', { qid: d.up });
     else if (d.display) control('display', { value: d.display });
     else if (d.np) control('npMode', { value: d.np });
+    else if (d.off !== undefined) control('offlineHours', { value: Number(d.off) }, Number(d.off) ? 'The TV will keep ' + (d.off === '99' ? 'the whole playlist' : d.off + ' h of songs') + ' offline' : 'Offline pack turned off');
     else if (d.live) { const st = (status.state.liveStreams || []).find((x) => x.id === d.live); if (st) control('liveStart', { url: st.url, title: st.title }, 'Starting ' + st.title); }
     else if (d.forget) control('liveForget', { id: d.forget });
     else if (d.delete) deleteFile(d.delete);

@@ -59,6 +59,7 @@ function defaultState() {
     includeSamples: true,
     showNowPlaying: true,
     npMode: 'brief', // song tag on the TV: 'brief' (a few seconds per song) | 'always' | 'off'
+    offlineHours: 2, // offline pack stored on the TV: 0 (off) | hours of songs | 99 (whole playlist)
     display: 'video', // 'video' | 'image'
     video: null, // { id, url, title }  (ensurePlayable picks one)
     image: null,
@@ -188,6 +189,35 @@ function ensurePlayable(state, uploaded, playMusic) {
   }
 }
 
+// ---------------------------------------------------------------- offline pack
+// What the TV should keep in its own storage so it can play with no internet: the promo, the
+// still image, and N hours of songs from the active playlist. The song choice is STABLE (sorted
+// by a hash of the file key), so the pack doesn't churn and re-download every day.
+const ASSUMED_SONG_SEC = 240;
+function stableHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function offlinePlan(state, music) {
+  const hours = state.offlineHours === undefined ? 2 : state.offlineHours;
+  const items = [];
+  if (hours > 0) {
+    if (state.video) items.push({ id: state.video.id, kind: 'video', url: state.video.url, size: state.video.size || 0, title: state.video.title });
+    if (state.image) items.push({ id: state.image.id, kind: 'image', url: state.image.url, size: state.image.size || 0, title: state.image.title });
+    const songs = music.slice().sort((a, b) => stableHash(a.id) - stableHash(b.id));
+    let secs = 0;
+    for (const m of songs) {
+      if (hours !== 99 && secs >= hours * 3600) break;
+      items.push({ id: m.id, kind: 'music', url: m.url, size: m.size || 0, title: m.title, artist: m.artist || '' });
+      secs += m.duration > 0 ? m.duration : ASSUMED_SONG_SEC;
+    }
+  }
+  // The version changes whenever any file (or its upload version, inside the URL) changes.
+  const version = stableHash(items.map((i) => i.url).join('|')).toString(36) + '-' + items.length;
+  return { version, hours, items, totalBytes: items.reduce((a, i) => a + (i.size || 0), 0) };
+}
+
 // What the TV polls every few seconds: small on purpose.
 function tvView(state) {
   return {
@@ -203,6 +233,7 @@ function tvView(state) {
     live: state.live,
     upNext: state.queue[0] ? { title: state.queue[0].title, artist: state.queue[0].artist } : null,
     // What plays after the current song: the TV preloads it into memory.
+    offlineVersion: state.offlineVersion || '',
     next: state.queue[0] ? { id: state.queue[0].id, url: state.queue[0].url, size: state.queue[0].size || 0 } : state.nextUp ? { id: state.nextUp.id, url: state.nextUp.url, size: state.nextUp.size || 0 } : null,
     cmd: state.cmd,
     serverTime: Date.now(),
@@ -302,6 +333,12 @@ function applyControl(s, body, lib, playMusic) {
     case 'shuffle': s.shuffle = !!body.value; break;
     case 'includeSamples': s.includeSamples = !!body.value; break;
     case 'showNowPlaying': s.showNowPlaying = !!body.value; s.npMode = body.value ? 'brief' : 'off'; break;
+    case 'offlineHours': {
+      const h = Number(body.value);
+      if (![0, 1, 2, 4, 8, 99].includes(h)) throw new Error('Bad offline pack size');
+      s.offlineHours = h;
+      break;
+    }
     case 'npMode':
       if (!['brief', 'always', 'off'].includes(body.value)) throw new Error('Bad song tag mode');
       s.npMode = body.value;
@@ -388,6 +425,7 @@ export class Salon extends DurableObject {
       const saved = await ctx.storage.get('state');
       this.state = saved ? { ...defaultState(), ...saved } : defaultState();
       ensurePlayable(this.state, this.uploaded(), this.playMusic());
+      try { this.state.offlineVersion = offlinePlan(this.state, this.playMusic()).version; } catch (e) { /* ignore */ }
     });
   }
 
@@ -418,6 +456,7 @@ export class Salon extends DurableObject {
   }
 
   async save() {
+    try { this.state.offlineVersion = offlinePlan(this.state, this.playMusic()).version; } catch (e) { /* never block a save */ }
     this.state.rev = (this.state.rev || 0) + 1;
     this.state.updatedAt = Date.now();
     await this.ctx.storage.put('state', this.state);
@@ -623,6 +662,11 @@ export class Salon extends DurableObject {
         return json(tvView(s));
       }
 
+      // The TV's offline pack: which files to keep in its own storage.
+      if (path === '/api/tv/offline-plan' && method === 'GET') {
+        return json(offlinePlan(s, this.playMusic()));
+      }
+
       if (path === '/api/tv/heartbeat' && method === 'POST') {
         const b = await request.json().catch(() => ({}));
         const p = b.platform && typeof b.platform === 'object' ? b.platform : {};
@@ -639,6 +683,24 @@ export class Salon extends DurableObject {
           promoInMemory: !!b.promoInMemory,
           nextPreloaded: !!b.nextPreloaded,
           offlineAhead: !!b.offlineAhead,
+          offline: b.offline && typeof b.offline === 'object'
+            ? {
+                supported: !!b.offline.supported,
+                method: String(b.offline.method || '').slice(0, 40),
+                version: String(b.offline.version || '').slice(0, 40),
+                planned: Number(b.offline.planned) || 0,
+                stored: Number(b.offline.stored) || 0,
+                songs: Number(b.offline.songs) || 0,
+                promo: !!b.offline.promo,
+                bytes: Number(b.offline.bytes) || 0,
+                plannedBytes: Number(b.offline.plannedBytes) || 0,
+                freeBytes: Number(b.offline.freeBytes) || 0,
+                busy: String(b.offline.busy || '').slice(0, 120),
+                error: String(b.offline.error || '').slice(0, 200),
+                standalone: !!b.offline.standalone,
+                syncedAt: Number(b.offline.syncedAt) || 0,
+              }
+            : null,
           errors: Array.isArray(b.errors) ? b.errors.slice(-5).map((e) => String(e).slice(0, 200)) : [],
           ua: String(request.headers.get('user-agent') || '').slice(0, 200),
           uptime: Number(b.uptime) || 0,
